@@ -1,4 +1,6 @@
 import type { WebSocket } from '@fastify/websocket'
+import { contactIds, memberIds } from '../db/channels.ts'
+import type { Db } from '../db/database.ts'
 import type { ServerEvent } from './events.ts'
 
 const HEARTBEAT_MS = 30_000
@@ -6,14 +8,18 @@ const HEARTBEAT_MS = 30_000
 type Client = { userId: string; sessionHash: string; alive: boolean }
 
 /**
- * Keeps every open WebSocket, broadcasts events to all of them and tracks which
- * users are online (at least one open socket).
+ * Keeps every open WebSocket, delivers events to the users allowed to see them
+ * and tracks which users are online (at least one open socket). Recipients are
+ * looked up when an event is sent, so someone who left or was kicked from a
+ * channel stops getting its events at once.
  */
 export class Hub {
+  readonly #db: Db
   readonly #clients = new Map<WebSocket, Client>()
   readonly #heartbeat: NodeJS.Timeout
 
-  constructor() {
+  constructor(db: Db) {
+    this.#db = db
     // Drop sockets that stop answering pings (sleeping laptops, dropped Wi-Fi).
     this.#heartbeat = setInterval(() => this.#checkAlive(), HEARTBEAT_MS)
     this.#heartbeat.unref()
@@ -28,14 +34,27 @@ export class Hub {
     })
     socket.on('close', () => this.#remove(socket))
     socket.on('error', () => socket.terminate())
-    if (!wasOnline) this.broadcast({ type: 'presence.online', data: { userId } })
+    if (!wasOnline) this.toContacts(userId, { type: 'presence.online', data: { userId } })
   }
 
-  broadcast(event: ServerEvent) {
+  /** Sends to every open socket of the given users. */
+  toUsers(userIds: Iterable<string>, event: ServerEvent) {
+    const recipients = new Set(userIds)
+    if (recipients.size === 0) return
     const payload = JSON.stringify(event)
-    for (const socket of this.#clients.keys()) {
-      if (socket.readyState === socket.OPEN) socket.send(payload)
+    for (const [socket, client] of this.#clients) {
+      if (recipients.has(client.userId) && socket.readyState === socket.OPEN) socket.send(payload)
     }
+  }
+
+  /** Sends to the channel's current members. */
+  toChannel(channelId: string, event: ServerEvent) {
+    this.toUsers(memberIds(this.#db, channelId), event)
+  }
+
+  /** Sends to the user and everyone who shares a channel with them. */
+  toContacts(userId: string, event: ServerEvent) {
+    this.toUsers(contactIds(this.#db, userId), event)
   }
 
   isOnline(userId: string): boolean {
@@ -65,7 +84,7 @@ export class Hub {
     if (!client) return
     this.#clients.delete(socket)
     if (!this.isOnline(client.userId)) {
-      this.broadcast({ type: 'presence.offline', data: { userId: client.userId } })
+      this.toContacts(client.userId, { type: 'presence.offline', data: { userId: client.userId } })
     }
   }
 

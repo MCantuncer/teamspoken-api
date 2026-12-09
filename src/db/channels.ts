@@ -1,0 +1,250 @@
+import type { Db } from './database.ts'
+import { newId, toIso } from './ids.ts'
+import { createRoom } from './rooms.ts'
+import { toUser, type User, type UserRow } from './users.ts'
+
+export type ChannelRole = 'owner' | 'admin' | 'member'
+
+export type Channel = {
+  id: string
+  name: string
+  /** 1 to 3 letters or digits for the dock; derived from the name unless set. */
+  initials: string
+  /** True when `initials` was set explicitly rather than derived from the name. */
+  customInitials: boolean
+  color: string
+  createdAt: string
+}
+
+/** A channel as seen by one of its members: their role in it. */
+export type MyChannel = Channel & { role: ChannelRole }
+
+export type ChannelMember = User & { role: ChannelRole; joinedAt: string }
+
+type ChannelRow = {
+  id: string
+  name: string
+  initials: string | null
+  color: string
+  created_at: number
+}
+
+/** First letter or digit of up to two words, upper-cased: "My channel" → "MC". */
+export function deriveInitials(name: string): string {
+  const words = name.match(/[\p{L}\p{N}]+/gu) ?? []
+  const initials = words
+    .slice(0, 2)
+    .map((word) => [...word][0] ?? '')
+    .join('')
+  return initials ? initials.toUpperCase() : '#'
+}
+
+const toChannel = (row: ChannelRow): Channel => ({
+  id: row.id,
+  name: row.name,
+  initials: row.initials ?? deriveInitials(row.name),
+  customInitials: row.initials !== null,
+  color: row.color,
+  createdAt: toIso(row.created_at),
+})
+
+export function getChannel(db: Db, id: string): Channel | undefined {
+  const row = db.prepare<[string], ChannelRow>('SELECT * FROM channels WHERE id = ?').get(id)
+  return row && toChannel(row)
+}
+
+export function countChannels(db: Db): number {
+  return db.prepare<[], { n: number }>('SELECT count(*) AS n FROM channels').get()?.n ?? 0
+}
+
+/** The oldest channel nobody has joined yet (the bootstrap channel on a fresh install). */
+export function findEmptyChannel(db: Db): Channel | undefined {
+  const row = db
+    .prepare<[], ChannelRow>(
+      `SELECT * FROM channels c
+       WHERE NOT EXISTS (SELECT 1 FROM channel_members m WHERE m.channel_id = c.id)
+       ORDER BY created_at, id LIMIT 1`,
+    )
+    .get()
+  return row && toChannel(row)
+}
+
+export function createChannel(
+  db: Db,
+  input: { name: string; initials: string | null; color: string },
+): Channel {
+  const row: ChannelRow = {
+    id: newId(),
+    name: input.name,
+    initials: input.initials,
+    color: input.color,
+    created_at: Date.now(),
+  }
+  db.prepare(
+    `INSERT INTO channels (id, name, initials, color, created_at)
+     VALUES (@id, @name, @initials, @color, @created_at)`,
+  ).run(row)
+  return toChannel(row)
+}
+
+export function updateChannel(
+  db: Db,
+  id: string,
+  patch: {
+    name?: string | undefined
+    initials?: string | null | undefined
+    color?: string | undefined
+  },
+): Channel | undefined {
+  if (patch.name !== undefined) {
+    db.prepare('UPDATE channels SET name = ? WHERE id = ?').run(patch.name, id)
+  }
+  if (patch.initials !== undefined) {
+    db.prepare('UPDATE channels SET initials = ? WHERE id = ?').run(patch.initials, id)
+  }
+  if (patch.color !== undefined) {
+    db.prepare('UPDATE channels SET color = ? WHERE id = ?').run(patch.color, id)
+  }
+  return getChannel(db, id)
+}
+
+/** Deletes the channel and (via ON DELETE CASCADE) its members, rooms, messages and invites. */
+export function deleteChannel(db: Db, id: string): boolean {
+  return db.prepare('DELETE FROM channels WHERE id = ?').run(id).changes === 1
+}
+
+// Memberships
+
+/** The user's channels in their dock order. */
+export function listMyChannels(db: Db, userId: string): MyChannel[] {
+  return db
+    .prepare<[string], ChannelRow & { role: ChannelRole }>(
+      `SELECT c.*, m.role FROM channel_members m
+       JOIN channels c ON c.id = m.channel_id
+       WHERE m.user_id = ?
+       ORDER BY m.position, m.joined_at, c.id`,
+    )
+    .all(userId)
+    .map((row) => ({ ...toChannel(row), role: row.role }))
+}
+
+export function getRole(db: Db, channelId: string, userId: string): ChannelRole | undefined {
+  return db
+    .prepare<[string, string], { role: ChannelRole }>(
+      'SELECT role FROM channel_members WHERE channel_id = ? AND user_id = ?',
+    )
+    .get(channelId, userId)?.role
+}
+
+export function countMembers(db: Db, channelId: string): number {
+  return (
+    db
+      .prepare<[string], { n: number }>(
+        'SELECT count(*) AS n FROM channel_members WHERE channel_id = ?',
+      )
+      .get(channelId)?.n ?? 0
+  )
+}
+
+type MemberRow = UserRow & { member_role: ChannelRole; joined_at: number }
+
+const MEMBER_SELECT = `SELECT u.*, m.role AS member_role, m.joined_at FROM channel_members m
+  JOIN users u ON u.id = m.user_id`
+
+const toMember = (row: MemberRow): ChannelMember => ({
+  ...toUser(row),
+  role: row.member_role,
+  joinedAt: toIso(row.joined_at),
+})
+
+export function listMembers(db: Db, channelId: string): ChannelMember[] {
+  return db
+    .prepare<[string], MemberRow>(
+      `${MEMBER_SELECT} WHERE m.channel_id = ? ORDER BY m.joined_at, u.id`,
+    )
+    .all(channelId)
+    .map(toMember)
+}
+
+export function getMember(db: Db, channelId: string, userId: string): ChannelMember | undefined {
+  const row = db
+    .prepare<[string, string], MemberRow>(
+      `${MEMBER_SELECT} WHERE m.channel_id = ? AND m.user_id = ?`,
+    )
+    .get(channelId, userId)
+  return row && toMember(row)
+}
+
+export function memberIds(db: Db, channelId: string): string[] {
+  return db
+    .prepare<[string], { user_id: string }>(
+      'SELECT user_id FROM channel_members WHERE channel_id = ?',
+    )
+    .all(channelId)
+    .map((row) => row.user_id)
+}
+
+/** Everyone who shares at least one channel with the user, the user included. */
+export function contactIds(db: Db, userId: string): string[] {
+  return db
+    .prepare<{ userId: string }, { user_id: string }>(
+      `SELECT DISTINCT other.user_id FROM channel_members mine
+       JOIN channel_members other ON other.channel_id = mine.channel_id
+       WHERE mine.user_id = @userId
+       UNION SELECT @userId`,
+    )
+    .all({ userId })
+    .map((row) => row.user_id)
+}
+
+/** Adds the user at the end of their dock. */
+export function addMember(db: Db, channelId: string, userId: string, role: ChannelRole) {
+  const position =
+    (db
+      .prepare<[string], { p: number | null }>(
+        'SELECT max(position) AS p FROM channel_members WHERE user_id = ?',
+      )
+      .get(userId)?.p ?? -1) + 1
+  db.prepare(
+    `INSERT INTO channel_members (channel_id, user_id, role, position, joined_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(channelId, userId, role, position, Date.now())
+}
+
+export function setRole(db: Db, channelId: string, userId: string, role: ChannelRole) {
+  db.prepare('UPDATE channel_members SET role = ? WHERE channel_id = ? AND user_id = ?').run(
+    role,
+    channelId,
+    userId,
+  )
+}
+
+export function removeMember(db: Db, channelId: string, userId: string): boolean {
+  return (
+    db
+      .prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?')
+      .run(channelId, userId).changes === 1
+  )
+}
+
+/** Rewrites the user's dock order; `channelIds` must be exactly their channels. */
+export function setDockOrder(db: Db, userId: string, channelIds: string[]) {
+  const update = db.prepare(
+    'UPDATE channel_members SET position = ? WHERE channel_id = ? AND user_id = ?',
+  )
+  channelIds.forEach((channelId, position) => {
+    update.run(position, channelId, userId)
+  })
+}
+
+export const DEFAULT_ROOM_NAME = 'Lounge'
+
+/** A new channel with its first room, so it is usable right away. */
+export function createChannelWithLounge(
+  db: Db,
+  input: { name: string; initials: string | null; color: string },
+): Channel {
+  const channel = createChannel(db, input)
+  createRoom(db, channel.id, DEFAULT_ROOM_NAME)
+  return channel
+}

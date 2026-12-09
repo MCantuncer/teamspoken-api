@@ -1,29 +1,24 @@
 import type { Db } from './database.ts'
 import { newId, toIso } from './ids.ts'
 
-export type Role = 'owner' | 'member'
-
 export type User = {
   id: string
   nickname: string
   color: string
-  role: Role
   createdAt: string
 }
 
-type UserRow = {
+export type UserRow = {
   id: string
   nickname: string
   color: string
-  role: Role
   created_at: number
 }
 
-const toUser = (row: UserRow): User => ({
+export const toUser = (row: UserRow): User => ({
   id: row.id,
   nickname: row.nickname,
   color: row.color,
-  role: row.role,
   createdAt: toIso(row.created_at),
 })
 
@@ -33,10 +28,6 @@ export const nicknameKey = (nickname: string) => nickname.normalize('NFKC').toLo
 export function getUser(db: Db, id: string): User | undefined {
   const row = db.prepare<[string], UserRow>('SELECT * FROM users WHERE id = ?').get(id)
   return row && toUser(row)
-}
-
-export function listUsers(db: Db): User[] {
-  return db.prepare<[], UserRow>('SELECT * FROM users ORDER BY created_at, id').all().map(toUser)
 }
 
 export function countUsers(db: Db): number {
@@ -50,17 +41,16 @@ export function isNicknameTaken(db: Db, nickname: string, exceptUserId?: string)
   return row !== undefined && row.id !== exceptUserId
 }
 
-export function createUser(db: Db, input: { nickname: string; color: string; role: Role }): User {
+export function createUser(db: Db, input: { nickname: string; color: string }): User {
   const row: UserRow = {
     id: newId(),
     nickname: input.nickname,
     color: input.color,
-    role: input.role,
     created_at: Date.now(),
   }
   db.prepare(
-    `INSERT INTO users (id, nickname, nickname_key, color, role, created_at)
-     VALUES (@id, @nickname, @key, @color, @role, @created_at)`,
+    `INSERT INTO users (id, nickname, nickname_key, color, created_at)
+     VALUES (@id, @nickname, @key, @color, @created_at)`,
   ).run({ ...row, key: nicknameKey(row.nickname) })
   return toUser(row)
 }
