@@ -1,8 +1,11 @@
 # teamspoken-api
 
 Backend API for TeamSpoken, a private, invite-only voice, video, screen share and
-text platform for a small group of friends. It handles accounts, invites, rooms,
-chat history, live events over one WebSocket, and LiveKit access tokens. Media
+text platform for small groups of friends. Users join channels (one per group,
+listed in the web app's dock); each channel has rooms, and every room has its own
+chat history and voice call. The API handles accounts, channels and their
+members and roles, invites, rooms, chat history, live events over one WebSocket,
+and LiveKit access tokens. Media
 goes through a self-hosted [LiveKit](https://livekit.io) server, never through
 this API.
 
@@ -20,9 +23,15 @@ docker compose -f docker-compose.dev.yml up -d   # LiveKit in dev mode (optional
 pnpm dev
 ```
 
-On the first start the log prints a single-use owner invite link
-(`PUBLIC_URL/invite/<code>`). Open it in the web app; whoever joins with it
-becomes the owner. Until someone joins, every start prints the same link.
+On the first start the API creates a channel "My channel" with a "Lounge" room
+and the log prints a single-use invite link for it (`PUBLIC_URL/invite/<code>`).
+Open it in the web app; whoever joins with it becomes the channel's owner. Until
+someone signs up, every start prints the same link. After that, any user can
+create more channels, and invites are made per channel.
+
+Existing databases are migrated automatically on start (migration
+`002_channels.sql`): the old group becomes one channel, "My channel", with
+everyone keeping their role.
 
 ## Environment
 
@@ -34,7 +43,6 @@ becomes the owner. Until someone joins, every start prints the same link.
 | `LIVEKIT_URL`        | `ws://localhost:7880`   | LiveKit URL handed to browsers (`wss://…` in production)   |
 | `LIVEKIT_API_KEY`    | required                | LiveKit API key (`devkey` in dev mode)                     |
 | `LIVEKIT_API_SECRET` | required                | LiveKit API secret (`secret` in dev mode)                  |
-| `GROUP_NAME`         | `TeamSpoken`            | Shown on the invite page                                   |
 | `COOKIE_SECURE`      | `true`                  | Set `false` only for plain-HTTP local development          |
 | `HOST`               | `0.0.0.0`               | Listen address (optional)                                  |
 | `TRUST_PROXY`        | `false`                 | `true` behind a reverse proxy such as Caddy (optional)     |
@@ -58,10 +66,11 @@ src/config.ts       env validation
 src/app.ts          buildApp(): plugins, CSRF check, error handling, routes
 src/server.ts       entry point
 src/db/             SQLite, migrations (*.sql), data access
-src/auth/           sessions, guards, nickname and colour rules
+src/auth/           sessions, guards (channel membership and roles), nickname and colour rules
+src/channels/       membership changes shared by routes (join, leave, kick)
 src/routes/         HTTP and WebSocket routes under /api
 src/realtime/       WebSocket hub and event types
-src/livekit/        tokens, webhook handling, voice presence
+src/livekit/        tokens, webhook handling, voice presence, server API calls
 ```
 
 ## Deployment
