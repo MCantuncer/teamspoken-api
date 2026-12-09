@@ -1,0 +1,15 @@
+# LiveKit server config for local development (used by docker-compose.dev.yml).
+# Started with --dev, so the API key/secret pair is devkey / secret.
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: false
+webhook:
+  # Must be one of the server's keys; --dev provides devkey.
+  api_key: devkey
+  urls:
+    - http://host.docker.internal:3000/api/livekit/webhook
+logging:
+  level: info

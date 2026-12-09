@@ -1,0 +1,71 @@
+# teamspoken-api
+
+Backend API for TeamSpoken, a private, invite-only voice, video, screen share and
+text platform for a small group of friends. It handles accounts, invites, rooms,
+chat history, live events over one WebSocket, and LiveKit access tokens. Media
+goes through a self-hosted [LiveKit](https://livekit.io) server, never through
+this API.
+
+Architecture, API contract and security model: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+Stack: Node 22 or 24 (runs TypeScript directly, no build step), Fastify 5,
+SQLite (better-sqlite3, WAL), zod 4, livekit-server-sdk 2, Biome 2.
+
+## Quick start
+
+```sh
+pnpm install
+cp .env.example .env
+docker compose -f docker-compose.dev.yml up -d   # LiveKit in dev mode (optional for chat)
+pnpm dev
+```
+
+On the first start the log prints a single-use owner invite link
+(`PUBLIC_URL/invite/<code>`). Open it in the web app; whoever joins with it
+becomes the owner. Until someone joins, every start prints the same link.
+
+## Environment
+
+| Variable             | Default                 | Description                                                |
+| -------------------- | ----------------------- | ---------------------------------------------------------- |
+| `PORT`               | `3000`                  | HTTP port                                                  |
+| `DATABASE_PATH`      | `./data/teamspoken.db`  | SQLite file (folder is created)                            |
+| `PUBLIC_URL`         | `http://localhost:5173` | Web app URL: invite links and the allowed WebSocket origin |
+| `LIVEKIT_URL`        | `ws://localhost:7880`   | LiveKit URL handed to browsers (`wss://…` in production)   |
+| `LIVEKIT_API_KEY`    | required                | LiveKit API key (`devkey` in dev mode)                     |
+| `LIVEKIT_API_SECRET` | required                | LiveKit API secret (`secret` in dev mode)                  |
+| `GROUP_NAME`         | `TeamSpoken`            | Shown on the invite page                                   |
+| `COOKIE_SECURE`      | `true`                  | Set `false` only for plain-HTTP local development          |
+| `HOST`               | `0.0.0.0`               | Listen address (optional)                                  |
+| `TRUST_PROXY`        | `false`                 | `true` behind a reverse proxy such as Caddy (optional)     |
+| `LOG_LEVEL`          | `info`                  | Pino log level (optional)                                  |
+
+## Scripts
+
+| Script           | What it does                          |
+| ---------------- | ------------------------------------- |
+| `pnpm dev`       | Run with file watching, loads `.env`  |
+| `pnpm start`     | Run once, loads `.env` if present     |
+| `pnpm test`      | Tests (node:test, in-memory database) |
+| `pnpm typecheck` | `tsc --noEmit`                        |
+| `pnpm lint`      | Biome lint and format check           |
+| `pnpm format`    | Biome fix and format                  |
+
+## Layout
+
+```
+src/config.ts       env validation
+src/app.ts          buildApp(): plugins, CSRF check, error handling, routes
+src/server.ts       entry point
+src/db/             SQLite, migrations (*.sql), data access
+src/auth/           sessions, guards, nickname and colour rules
+src/routes/         HTTP and WebSocket routes under /api
+src/realtime/       WebSocket hub and event types
+src/livekit/        tokens, webhook handling, voice presence
+```
+
+## Deployment
+
+`Dockerfile` builds a production image (Node 24, prod dependencies only, runs
+as the `node` user, database in the `/app/data` volume). LiveKit must send
+webhooks to `https://<app>/api/livekit/webhook` with the same API key.

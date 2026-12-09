@@ -83,6 +83,50 @@ WebSocket events (`{ type, data }`):
 The first start with an empty database prints a one-time owner invite link to
 the log.
 
+### Payload details (as implemented in teamspoken-api)
+
+These fill in details the table above leaves open; routes and event names are
+unchanged.
+
+- Objects:
+  - `User`: `{ id, nickname, color, role, createdAt }` (`role` is `owner` or
+    `member`, `color` is `#rrggbb`, times are ISO 8601 strings).
+  - `Room`: `{ id, name, position, createdAt, voice: [userId] }`.
+  - `Message`: `{ id, roomId, authorId, body, createdAt, editedAt }`
+    (`editedAt` is `null` until edited).
+- Responses:
+  - `GET /api/health` → `{ ok: true }`.
+  - `POST /api/auth/join` → `201 { user }`; the first user to join (via the
+    owner invite) gets `role: "owner"`.
+  - `POST /api/auth/logout` → `{ ok: true }`.
+  - `PATCH /api/me` → `{ user }`; nickname 2 to 32 characters, trimmed,
+    unique ignoring case; `color` any `#rrggbb`.
+  - `GET /api/users` → `{ users: [User & { online: boolean }] }`.
+  - `POST /api/invites` → `201 { code, url }`; `maxUses` 1 to 100 (default 1),
+    `expiresInHours` 1 to 720 (default 168). `url` is `PUBLIC_URL/invite/<code>`.
+  - `GET /api/rooms` → `{ rooms: [Room] }`, ordered by `position`.
+  - `POST /api/rooms` → `201 { room }`; `PATCH /api/rooms/:id` `{ name }` →
+    `{ room }`; `DELETE` → `{ ok: true }`. Name 1 to 50 characters, trimmed.
+  - `GET /api/rooms/:id/messages` → `{ messages: [Message], hasMore }`,
+    newest first; pass the last (oldest) message id as `before` for the next
+    page. `limit` 1 to 100, default 50.
+  - `POST /api/rooms/:id/messages` → `201 { message }` (body is trimmed).
+  - `POST /api/rooms/:id/voice-token` → `{ token, url }`; LiveKit room
+    `room_<roomId>`, identity = user id, name = nickname.
+- Errors: `{ error: { code, message } }` with codes such as
+  `validation_error` (400), `invalid_invite` (400), `invalid_json` (400),
+  `unauthorized` (401), `invalid_signature` (401), `forbidden` (403),
+  `forbidden_origin` (403), `not_found` (404), `nickname_taken` (409),
+  `unsupported_media_type` (415), `rate_limited` (429), `internal_error` (500).
+- Every `POST`, `PATCH` and `DELETE` must send `Content-Type:
+  application/json`, even with no body (an empty body is accepted).
+- WebSocket event `data`: `message.*` and `user.updated` carry the full
+  object (`message.deleted` carries `{ id, roomId }`), `room.created` and
+  `room.updated` carry a `Room`, `room.deleted` carries `{ id }`,
+  `presence.online` / `presence.offline` carry `{ userId }`. The socket only
+  accepts upgrades whose `Origin` is the `PUBLIC_URL` origin. Initial online
+  state comes from `GET /api/users`.
+
 ## Media settings (planned, steps 2 and 3)
 
 - **Screen share, two modes:**

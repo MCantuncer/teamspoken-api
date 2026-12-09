@@ -1,0 +1,16 @@
+# Local LiveKit SFU for development. The API itself runs on the host (pnpm dev).
+#   docker compose -f docker-compose.dev.yml up
+services:
+  livekit:
+    image: livekit/livekit-server:v1.13
+    command: --config /etc/livekit.yaml --dev --bind 0.0.0.0 --node-ip 127.0.0.1
+    volumes:
+      - ./livekit.dev.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "50000-50100:50000-50100/udp"
+    extra_hosts:
+      # Lets webhooks reach the API on the host on Linux too (built in on Docker Desktop).
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
