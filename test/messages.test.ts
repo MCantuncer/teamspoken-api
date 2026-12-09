@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { as, ownerAndMember, setup, type TestApp } from './helpers.ts'
+import { as, loungeId, ownerAndMember, setup, type TestApp } from './helpers.ts'
 
-async function lounge(app: TestApp, session: string): Promise<string> {
-  const res = await app.inject({ method: 'GET', url: '/api/rooms', ...as(session) })
-  return res.json().rooms[0].id
-}
+const lounge = (app: TestApp, session: string) => loungeId(app, session, app.channelId)
 
 test('post a message', async (t) => {
   const app = await setup(t)
@@ -106,4 +103,35 @@ test('messages page newest first with a before cursor', async (t) => {
 
   const bad = await page('?limit=500')
   assert.equal(bad.statusCode, 400)
+})
+
+test('each room has its own history', async (t) => {
+  const app = await setup(t)
+  const { owner, member } = await ownerAndMember(app)
+  const lounge1 = await lounge(app, owner.session)
+  const created = await app.inject({
+    method: 'POST',
+    url: `/api/channels/${app.channelId}/rooms`,
+    ...as(owner.session),
+    payload: { name: 'Side' },
+  })
+  const side = created.json().room.id
+  await app.inject({
+    method: 'POST',
+    url: `/api/rooms/${lounge1}/messages`,
+    ...as(member.session),
+    payload: { body: 'in the lounge' },
+  })
+  const history = async (roomId: string) =>
+    (
+      await app.inject({
+        method: 'GET',
+        url: `/api/rooms/${roomId}/messages`,
+        ...as(owner.session),
+      })
+    )
+      .json()
+      .messages.map((m: { body: string }) => m.body)
+  assert.deepEqual(await history(lounge1), ['in the lounge'])
+  assert.deepEqual(await history(side), [])
 })
