@@ -1,0 +1,34 @@
+import type { z } from 'zod'
+
+/** An error with an HTTP status and a stable machine-readable code. */
+export class AppError extends Error {
+  readonly statusCode: number
+  readonly code: string
+
+  constructor(statusCode: number, code: string, message: string) {
+    super(message)
+    this.name = 'AppError'
+    this.statusCode = statusCode
+    this.code = code
+  }
+}
+
+export const badRequest = (code: string, message: string) => new AppError(400, code, message)
+export const unauthorized = () => new AppError(401, 'unauthorized', 'You need to be signed in')
+export const forbidden = () => new AppError(403, 'forbidden', 'Only the owner can do this')
+export const notFound = (what: string) => new AppError(404, 'not_found', `${what} not found`)
+export const conflict = (code: string, message: string) => new AppError(409, code, message)
+
+/** Validates input against a zod schema, throwing a 400 validation_error on failure. */
+export function parse<T extends z.ZodType>(schema: T, input: unknown): z.output<T> {
+  const result = schema.safeParse(input ?? {})
+  if (!result.success) {
+    const message = result.error.issues
+      .map((issue) =>
+        issue.path.length ? `${issue.path.join('.')}: ${issue.message}` : issue.message,
+      )
+      .join('; ')
+    throw badRequest('validation_error', message)
+  }
+  return result.data
+}
