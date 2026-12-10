@@ -140,6 +140,11 @@ docker compose logs -f api        # or caddy, web, livekit
   should show those requests answered with status 200. A 401 means the two
   services were started with different keys: run `./setup.sh` again.
 
+- **Someone lost their session** (cleared cookies, a new device, signed out).
+  Accounts have no password, so make them a one-time sign-in link, from the
+  `deploy` folder: `docker compose exec api node src/cli/sign-in-link.ts Alex`.
+  It is valid once and for 15 minutes. This is also the owner's own way back in.
+
 ## Not included yet
 
 - **TURN over TLS on port 443**, for networks that only allow web traffic

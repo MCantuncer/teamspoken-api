@@ -30,6 +30,22 @@ export function getUser(db: Db, id: string): User | undefined {
   return row && toUser(row)
 }
 
+/** The user with this nickname, compared the way uniqueness is (case and width do not matter). */
+export function findUserByNickname(db: Db, nickname: string): User | undefined {
+  const row = db
+    .prepare<[string], UserRow>('SELECT * FROM users WHERE nickname_key = ?')
+    .get(nicknameKey(nickname.trim()))
+  return row && toUser(row)
+}
+
+/** Everyone's nickname, oldest account first. */
+export function listNicknames(db: Db): string[] {
+  return db
+    .prepare<[], { nickname: string }>('SELECT nickname FROM users ORDER BY created_at, id')
+    .all()
+    .map((row) => row.nickname)
+}
+
 export function countUsers(db: Db): number {
   return db.prepare<[], { n: number }>('SELECT count(*) AS n FROM users').get()?.n ?? 0
 }

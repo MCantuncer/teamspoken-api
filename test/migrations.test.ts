@@ -32,7 +32,7 @@ test('002 turns the friend group into one channel and keeps everything', async (
     INSERT INTO invites VALUES ('code1', 'u1', 5, 1, NULL, 0, 1500);
   `)
 
-  assert.deepEqual(migrate(db, MIGRATIONS), ['002_channels.sql'])
+  assert.deepEqual(migrate(db, MIGRATIONS), ['002_channels.sql', '003_sign_in_links.sql'])
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1, 'foreign keys back on')
   assert.deepEqual(db.pragma('foreign_key_check'), [])
 
