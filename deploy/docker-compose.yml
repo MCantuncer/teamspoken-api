@@ -1,0 +1,94 @@
+# TeamSpoken on one Linux server: HTTPS, the API, the web app and LiveKit.
+# Step-by-step guide: ../docs/DEPLOYMENT.md. Start it with ./setup.sh.
+#
+# Caddy and LiveKit use the host's network: LiveKit needs its wide UDP range
+# without Docker's port mapping in the way, and Caddy reaches it on localhost.
+# That is Linux-only, so this file is for the server, not for a Mac or Windows
+# machine (use docker-compose.dev.yml or livekit.local.yaml there).
+name: teamspoken
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  # TLS (certificates are issued and renewed automatically) and routing:
+  # APP_DOMAIN -> web and /api, RTC_DOMAIN -> LiveKit signalling.
+  caddy:
+    image: caddy:2.11-alpine
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN in deploy/.env (run ./setup.sh)}
+      RTC_DOMAIN: ${RTC_DOMAIN:?Set RTC_DOMAIN in deploy/.env (run ./setup.sh)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and keys live here: keep this volume.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - api
+      - web
+      - livekit
+    logging: *logging
+
+  api:
+    build: ..
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: https://${APP_DOMAIN}
+      LIVEKIT_URL: wss://${RTC_DOMAIN}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY in deploy/.env (run ./setup.sh)}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET in deploy/.env (run ./setup.sh)}
+      COOKIE_SECURE: "true"
+      # Only Caddy and LiveKit can reach the API (the port is published on localhost only).
+      TRUST_PROXY: "true"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      # The SQLite database: accounts, channels, rooms and chat history.
+      - api-data:/app/data
+    logging: *logging
+
+  web:
+    build: ${WEB_DIR:-../../teamspoken-web}
+    restart: unless-stopped
+    environment:
+      RTC_DOMAIN: ${RTC_DOMAIN}
+    ports:
+      - "127.0.0.1:8080:8080"
+    logging: *logging
+
+  livekit:
+    image: livekit/livekit-server:v1.13
+    network_mode: host
+    restart: unless-stopped
+    # Signalling stays on localhost, behind Caddy. Media ports are opened in the firewall.
+    command: --bind 127.0.0.1
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        rtc:
+          # WebRTC over UDP (the normal path) and over TCP (when UDP is blocked).
+          port_range_start: 50000
+          port_range_end: 60000
+          tcp_port: 7881
+          # Finds the server's public address and offers it to browsers.
+          use_external_ip: true
+        keys:
+          "${LIVEKIT_API_KEY}": "${LIVEKIT_API_SECRET}"
+        webhook:
+          # Tells the API who is in which call. Signed with the key above.
+          api_key: "${LIVEKIT_API_KEY}"
+          urls:
+            - http://127.0.0.1:3000/api/livekit/webhook
+        logging:
+          level: info
+    logging: *logging
+
+volumes:
+  caddy-data:
+  caddy-config:
+  api-data:

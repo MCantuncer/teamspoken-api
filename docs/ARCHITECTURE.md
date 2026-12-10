@@ -24,7 +24,7 @@ project files.
    |   ├─ app.example  -> web (static files)                               |
    |   ├─ app.example/api -> api (Fastify, :3000)                          |
    |   ├─ rtc.example  -> livekit (signal, :7880)                          |
-   |   └─ turn.example -> livekit TURN/TLS (passthrough)                   |
+   |   └─ turn.example -> livekit TURN/TLS (planned)                       |
    |  api  ── SQLite file (WAL)            livekit ── redis (optional)     |
    |   └─ receives LiveKit webhooks (who is in which voice room)           |
    +-----------------------------------------------------------------------+
@@ -241,6 +241,10 @@ These fill in details the table above leaves open.
 - **Voice codec:** Opus with in-band FEC and RED (LiveKit defaults).
 
 ## Network and hosting
+
+Setup, step by step: [DEPLOYMENT.md](DEPLOYMENT.md). The first version runs
+without TURN: media goes over UDP, with WebRTC over TCP 7881 as the fallback.
+TURN/TLS on 443 is the next addition.
 
 - One EU VPS (Hetzner CX23 or similar, about €6 a month, 20 TB traffic).
 - Ports: 80 and 443 TCP (HTTPS and TURN/TLS), 3478 UDP (TURN/UDP),
