@@ -1,0 +1,91 @@
+# Keeps pull request descriptions free of tool-added footers.
+#
+# Some tools append an attribution footer to the description when they open or
+# edit a pull request. This removes those lines seconds later, so a description
+# always reads the way it was written.
+#
+# Safe by construction: it never checks out or runs code from the pull request,
+# its token can only write pull requests, and the description is handled as
+# data (read over the API, never placed into a shell command). An edit made
+# with the workflow token does not start another run, so it cannot loop.
+name: PR description
+
+on:
+  pull_request:
+    types: [opened, edited]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: pr-description-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  clean:
+    name: Remove tool footers
+    # A pull request from a fork gets a read-only token, so there is nothing to do.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Remove tool footers from the description
+        shell: python
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          import json
+          import os
+          import re
+          import urllib.request
+
+          FOOTERS = [
+              # "Generated with [Claude Code](...)", with or without emoji or emphasis.
+              r"^[\W_]*Generated (?:by|with) \[Claude Code\]\([^)\s]*\)[\W_]*$",
+              # A bare link to the session that wrote the description.
+              r"^[\W_]*https://claude\.ai/code/session_\w+?[\W_]*$",
+              # Commit trailers copied into a description.
+              r"^Co-Authored-By: Claude\b.*$",
+              r"^Claude-Session: .*$",
+          ]
+          FOOTER = re.compile("|".join(f"(?:{p})" for p in FOOTERS), re.IGNORECASE)
+          RULE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
+
+
+          def clean(body: str) -> str:
+              lines = body.replace("\r\n", "\n").split("\n")
+              kept = [line for line in lines if not FOOTER.match(line)]
+              if len(kept) == len(lines):
+                  return body
+              # A footer usually sits under its own rule: drop a rule left dangling at the end.
+              while kept and not kept[-1].strip():
+                  kept.pop()
+              if kept and RULE.match(kept[-1]):
+                  kept.pop()
+              return "\n".join(kept).rstrip()
+
+
+          api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+          url = f"{api}/repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{int(os.environ['PR_NUMBER'])}"
+          headers = {
+              "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+
+          def call(method: str, payload: dict | None = None) -> dict:
+              data = json.dumps(payload).encode() if payload is not None else None
+              request = urllib.request.Request(url, data=data, method=method, headers=headers)
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+
+          body = call("GET").get("body") or ""
+          cleaned = clean(body)
+          if cleaned == body:
+              print("Nothing to remove.")
+          else:
+              call("PATCH", {"body": cleaned})
+              print(f"Removed {len(body) - len(cleaned)} characters of tool footer.")
