@@ -1,23 +1,33 @@
+import { randomAvatarColor } from '../auth/profile.ts'
+import { createChannelWithLounge, findEmptyChannel } from './channels.ts'
 import type { Db } from './database.ts'
 import { createInvite, findBootstrapInvite } from './invites.ts'
-import { countRooms, createRoom } from './rooms.ts'
 import { deleteExpiredSessions } from './sessions.ts'
 import { countUsers } from './users.ts'
 
-export const DEFAULT_ROOM_NAME = 'Lounge'
+export const DEFAULT_CHANNEL_NAME = 'My channel'
 
 /**
- * First-start setup. Seeds the default room, and while nobody has joined yet,
- * makes sure a single-use owner invite exists and returns its code.
+ * First-start setup. While nobody has signed up yet, makes sure there is a
+ * channel nobody has joined (seeded as "My channel" with a "Lounge" room) and a
+ * single-use invite for it, and returns that invite's code. Whoever joins a
+ * channel with no members becomes its owner.
  */
 export function bootstrap(db: Db): { ownerInviteCode: string | null } {
   return db.transaction(() => {
     deleteExpiredSessions(db)
-    if (countRooms(db) === 0 && countUsers(db) === 0) createRoom(db, DEFAULT_ROOM_NAME)
     if (countUsers(db) > 0) return { ownerInviteCode: null }
-    const existing = findBootstrapInvite(db)
+    const channel =
+      findEmptyChannel(db) ??
+      createChannelWithLounge(db, {
+        name: DEFAULT_CHANNEL_NAME,
+        initials: null,
+        color: randomAvatarColor(),
+      })
+    const existing = findBootstrapInvite(db, channel.id)
     const code =
-      existing?.code ?? createInvite(db, { createdBy: null, maxUses: 1, expiresAt: null })
+      existing?.code ??
+      createInvite(db, { channelId: channel.id, createdBy: null, maxUses: 1, expiresAt: null })
     return { ownerInviteCode: code }
   })()
 }

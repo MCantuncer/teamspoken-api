@@ -1,0 +1,162 @@
+import type { FastifyInstance } from 'fastify'
+import { z } from 'zod'
+import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
+import { colorSchema, randomAvatarColor } from '../auth/profile.ts'
+import { endVoiceCalls, removeFromChannel, withPresence } from '../channels/membership.ts'
+import {
+  addMember,
+  createChannelWithLounge,
+  deleteChannel,
+  getMember,
+  listMembers,
+  listMyChannels,
+  memberIds,
+  setRole,
+  updateChannel,
+} from '../db/channels.ts'
+import { listRooms } from '../db/rooms.ts'
+import { badRequest, conflict, forbidden, notFound, parse } from '../errors.ts'
+
+const channelParams = z.object({ id: z.string().min(1).max(64) })
+const memberParams = z.object({
+  id: z.string().min(1).max(64),
+  userId: z.string().min(1).max(64),
+})
+
+const channelName = z.string().trim().min(1).max(50)
+
+/** 1 to 3 letters or digits (no emoji or symbols), stored upper-cased. */
+const initialsSchema = z
+  .string()
+  .transform((value) => value.normalize('NFC').trim().toUpperCase())
+  .pipe(z.string().regex(/^[\p{L}\p{N}]{1,3}$/u, 'Initials must be 1 to 3 letters or digits'))
+
+const createChannelBody = z.object({
+  name: channelName,
+  initials: initialsSchema.optional(),
+  color: colorSchema.optional(),
+})
+
+const patchChannelBody = z
+  .object({
+    name: channelName.optional(),
+    // null goes back to initials derived from the name
+    initials: initialsSchema.nullable().optional(),
+    color: colorSchema.optional(),
+  })
+  .refine(
+    (body) => body.name !== undefined || body.initials !== undefined || body.color !== undefined,
+    { message: 'Nothing to update' },
+  )
+
+const patchMemberBody = z.object({ role: z.enum(['owner', 'admin', 'member']) })
+
+export async function channelRoutes(app: FastifyInstance) {
+  const { db, hub } = app
+  app.addHook('preHandler', requireUser)
+
+  app.get('/channels', async (request) => ({
+    channels: listMyChannels(db, currentUser(request).id),
+  }))
+
+  app.post(
+    '/channels',
+    { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } },
+    async (request, reply) => {
+      const user = currentUser(request)
+      const body = parse(createChannelBody, request.body)
+      const channel = db.transaction(() => {
+        const created = createChannelWithLounge(db, {
+          name: body.name,
+          initials: body.initials ?? null,
+          color: body.color ?? randomAvatarColor(),
+        })
+        addMember(db, created.id, user.id, 'owner')
+        return { ...created, role: 'owner' as const }
+      })()
+      hub.toUsers([user.id], { type: 'channel.created', data: channel })
+      return reply.code(201).send({ channel })
+    },
+  )
+
+  app.patch('/channels/:id', async (request) => {
+    const { id } = parse(channelParams, request.params)
+    const { channel: existing, role } = channelAccess(request, id, 'admin')
+    const patch = parse(patchChannelBody, request.body)
+    const channel = updateChannel(db, existing.id, patch) ?? existing
+    hub.toChannel(channel.id, { type: 'channel.updated', data: channel })
+    return { channel: { ...channel, role } }
+  })
+
+  app.delete('/channels/:id', async (request) => {
+    const { id } = parse(channelParams, request.params)
+    const { channel } = channelAccess(request, id, 'owner')
+    const recipients = memberIds(db, channel.id)
+    const roomIds = listRooms(db, channel.id).map((room) => room.id)
+    deleteChannel(db, channel.id)
+    endVoiceCalls(app, roomIds)
+    hub.toUsers(recipients, { type: 'channel.deleted', data: { id: channel.id } })
+    return { ok: true }
+  })
+
+  app.get('/channels/:id/members', async (request) => {
+    const { id } = parse(channelParams, request.params)
+    const { channel } = channelAccess(request, id)
+    return { members: listMembers(db, channel.id).map((member) => withPresence(app, member)) }
+  })
+
+  /** Owner only. `role: "owner"` transfers ownership; the old owner becomes an admin. */
+  app.patch('/channels/:id/members/:userId', async (request) => {
+    const me = currentUser(request)
+    const params = parse(memberParams, request.params)
+    const { channel } = channelAccess(request, params.id, 'owner')
+    const { role } = parse(patchMemberBody, request.body)
+    if (params.userId === me.id) {
+      throw badRequest('invalid_role_change', 'You cannot change your own role')
+    }
+    const changed = db.transaction(() => {
+      if (!getMember(db, channel.id, params.userId)) throw notFound('Member')
+      if (role === 'owner') {
+        setRole(db, channel.id, me.id, 'admin')
+        setRole(db, channel.id, params.userId, 'owner')
+        return [me.id, params.userId]
+      }
+      setRole(db, channel.id, params.userId, role)
+      return [params.userId]
+    })()
+    for (const userId of changed) {
+      const member = getMember(db, channel.id, userId)
+      if (!member) continue
+      hub.toChannel(channel.id, {
+        type: 'member.updated',
+        data: { channelId: channel.id, member: withPresence(app, member) },
+      })
+    }
+    const member = getMember(db, channel.id, params.userId)
+    if (!member) throw notFound('Member')
+    return { member: withPresence(app, member) }
+  })
+
+  /** Removing yourself leaves the channel; removing someone else is a kick. */
+  app.delete('/channels/:id/members/:userId', async (request) => {
+    const me = currentUser(request)
+    const params = parse(memberParams, request.params)
+    const leaving = params.userId === me.id
+    const { channel, role } = channelAccess(request, params.id, leaving ? 'member' : 'admin')
+    if (leaving) {
+      if (role === 'owner') {
+        throw conflict(
+          'owner_cannot_leave',
+          'Transfer ownership to another member or delete the channel first',
+        )
+      }
+    } else {
+      const target = getMember(db, channel.id, params.userId)
+      if (!target) throw notFound('Member')
+      // Owner can remove anyone; admins only plain members.
+      if (atLeast(target.role, role)) throw forbidden('You cannot remove this member')
+    }
+    removeFromChannel(app, channel.id, params.userId, !leaving)
+    return { ok: true }
+  })
+}

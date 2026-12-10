@@ -13,6 +13,7 @@ import { AppError } from './errors.ts'
 import { VoicePresence } from './livekit/presence.ts'
 import { Hub } from './realtime/hub.ts'
 import { authRoutes } from './routes/auth.ts'
+import { channelRoutes } from './routes/channels.ts'
 import { healthRoutes } from './routes/health.ts'
 import { inviteRoutes, inviteUrl } from './routes/invites.ts'
 import { livekitRoutes } from './routes/livekit.ts'
@@ -40,7 +41,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const db = options.db ?? openDatabase(config.DATABASE_PATH)
   app.decorate('config', config)
   app.decorate('db', db)
-  app.decorate('hub', new Hub())
+  app.decorate('hub', new Hub(db))
   app.decorate('voice', new VoicePresence())
   app.decorateRequest('user', null)
   app.decorateRequest('sessionHash', null)
@@ -87,6 +88,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       await api.register(inviteRoutes)
       await api.register(authRoutes)
       await api.register(meRoutes)
+      await api.register(channelRoutes)
       await api.register(roomRoutes)
       await api.register(livekitRoutes)
       await api.register(wsRoutes)
@@ -97,7 +99,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const { ownerInviteCode } = bootstrap(db)
   if (ownerInviteCode) {
     app.log.info(
-      `No members yet. Owner invite (single use): ${inviteUrl(config.PUBLIC_URL, ownerInviteCode)}`,
+      `No users yet. Owner invite for the first channel (single use): ${inviteUrl(config.PUBLIC_URL, ownerInviteCode)}`,
     )
   }
 

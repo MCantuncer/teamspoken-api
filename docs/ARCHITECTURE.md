@@ -1,7 +1,8 @@
 # TeamSpoken architecture
 
-A private, invite-only voice, video, screen share and text platform for a small
-group of friends (2 to 10 people), used from a web browser.
+A private, invite-only voice, video, screen share and text platform for small
+groups of friends, used from a web browser. One instance hosts any number of
+channels (one per friend group); a user can be in several.
 
 Priorities, in order:
 
@@ -31,101 +32,198 @@ project files.
 
 - **web** (`teamspoken-web`): static single-page app. Talks to the API over
   HTTP and one WebSocket, and to LiveKit over WebRTC.
-- **api** (`teamspoken-api`): accounts, invites, rooms, chat history, live
-  events, and LiveKit access tokens. It never touches media.
+- **api** (`teamspoken-api`): accounts, channels, invites, rooms, chat history,
+  live events, and LiveKit access tokens. It never touches media.
 - **LiveKit server** (open source, self-hosted): the SFU that forwards audio,
   video and screen share. Built-in TURN on 443 for restrictive networks.
 
 ## Domain model
 
+A user account belongs to the instance. Users join any number of **channels**
+(like Discord servers), which the web app lists in a vertical dock on the left
+for quick switching. A channel holds **rooms**; every room is always-on, with
+its own chat history and its own voice call.
+
 | Table | Purpose |
 |---|---|
-| `users` | id, nickname, avatar colour, role (`owner` or `member`), created_at |
+| `users` | id, nickname, avatar colour, created_at. No role: roles are per channel |
 | `sessions` | SHA-256 hash of the session token, user id, expiry |
-| `invites` | code, created_by, max_uses, uses, expires_at, revoked |
-| `rooms` | id, name, position, created_at. Every room is always-on: it has a voice call and a text chat, like a voice channel with its own chat |
+| `channels` | id, name, initials (1 to 3 letters or digits, `NULL` = derived from the name), colour, created_at |
+| `channel_members` | channel id, user id, role (`owner`, `admin` or `member`), position (that user's dock order), joined_at. At most one owner per channel |
+| `invites` | code, channel id, created_by, max_uses, uses, expires_at, revoked |
+| `rooms` | id, channel id, name, position, chat_enabled, created_at |
 | `messages` | id (ULID, sortable), room id, author id, body, created_at, edited_at |
 
-One deployment is one friend group, so there is no "server" or "guild" layer.
+Deleting a channel deletes its memberships, rooms, messages and invites.
+
+Roles, per channel:
+
+| Can | member | admin | owner |
+|---|---|---|---|
+| read and write chat, join voice, list rooms and members | yes | yes | yes |
+| write when a room's chat is off | | yes | yes |
+| rename the channel, set its initials and colour | | yes | yes |
+| create, rename, reorder and delete rooms; turn a room's chat off or on | | yes | yes |
+| create, list and revoke invites | | yes | yes |
+| kick members | | plain members only | anyone |
+| promote and demote admins, hand ownership over | | | yes |
+| delete the channel | | | yes |
+| leave the channel | yes | yes | no (hand ownership over or delete it first) |
+
+Sign-up only happens through an invite, and every invite belongs to a channel:
+joining with it as a new user creates the account and makes it a member of that
+channel. A signed-in user who opens another channel's invite just joins that
+channel. Any signed-in user can create a channel and becomes its owner.
 
 ## API (v1)
 
 All routes are under `/api`. JSON in and out. Auth is an httpOnly, Secure,
 SameSite=Lax cookie named `ts_session` (opaque random token; only its hash is
-stored).
+stored). "member", "admin" and "owner" below mean that role or higher in the
+channel concerned; anyone else gets `404` for that channel and its rooms, as if
+they did not exist.
 
 | Method and path | Auth | What it does |
 |---|---|---|
 | `GET /api/health` | none | liveness check |
-| `GET /api/invites/:code` | none | is this invite valid? returns `{ valid, groupName }` |
-| `POST /api/auth/join` | none | `{ code, nickname }` → creates the user, sets the cookie, returns `{ user }` |
+| `GET /api/invites/:code` | none | is this invite valid? returns `{ valid, channel }` with the channel's name |
+| `POST /api/auth/join` | none | `{ code, nickname }` → creates the user, joins the invite's channel, sets the cookie |
+| `POST /api/invites/:code/accept` | user | joins the invite's channel with the current account |
 | `POST /api/auth/logout` | user | ends the session |
 | `GET /api/me` | user | `{ user }` |
 | `PATCH /api/me` | user | `{ nickname?, color? }` |
-| `GET /api/users` | user | everyone in the group |
-| `POST /api/invites` | user | `{ maxUses?, expiresInHours? }` → `{ code, url }` |
-| `GET /api/rooms` | user | rooms plus who is in each voice call now |
-| `POST /api/rooms` | owner | `{ name }` |
-| `PATCH /api/rooms/:id` / `DELETE /api/rooms/:id` | owner | rename / delete |
-| `GET /api/rooms/:id/messages?before=<id>&limit=50` | user | newest first, cursor paging |
-| `POST /api/rooms/:id/messages` | user | `{ body }` (1 to 4000 chars) |
-| `POST /api/rooms/:id/voice-token` | user | `{ token, url }` LiveKit JWT for that room, 6 h TTL |
+| `PUT /api/me/channels/order` | user | `{ channelIds }` → reorders my dock |
+| `GET /api/channels` | user | my channels with my role, in my dock order |
+| `POST /api/channels` | user | `{ name, initials?, color? }` → new channel (with a Lounge room) that I own |
+| `PATCH /api/channels/:id` | admin | `{ name?, initials?, color? }` |
+| `DELETE /api/channels/:id` | owner | deletes the channel and everything in it |
+| `GET /api/channels/:id/members` | member | members with their role and online state |
+| `PATCH /api/channels/:id/members/:userId` | owner | `{ role }`: `admin` or `member`; `owner` hands ownership over |
+| `DELETE /api/channels/:id/members/:userId` | member / admin | yourself: leave; someone else: kick |
+| `GET /api/channels/:id/invites` | admin | usable invites |
+| `POST /api/channels/:id/invites` | admin | `{ maxUses?, expiresInHours? }` → `{ code, url }` |
+| `DELETE /api/channels/:id/invites/:code` | admin | revokes an invite |
+| `GET /api/channels/:id/rooms` | member | rooms plus who is in each voice call now |
+| `POST /api/channels/:id/rooms` | admin | `{ name }` |
+| `PATCH /api/rooms/:id` | admin | `{ name?, chatEnabled?, position? }` |
+| `DELETE /api/rooms/:id` | admin | deletes the room and its messages, ends its call |
+| `GET /api/rooms/:id/messages?before=<id>&limit=50` | member | newest first, cursor paging |
+| `POST /api/rooms/:id/messages` | member | `{ body }` (1 to 4000 chars); admin when the room's chat is off |
+| `POST /api/rooms/:id/voice-token` | member | `{ token, url }` LiveKit JWT for that room, 6 h TTL |
 | `POST /api/livekit/webhook` | LiveKit signature | participant joined/left → updates voice presence |
 | `GET /api/ws` (WebSocket) | user cookie | server → client events below |
 
-WebSocket events (`{ type, data }`):
+WebSocket events (`{ type, data }`). Channel events go only to the channel's
+current members, looked up when the event is sent:
 
-- `message.created`, `message.updated`, `message.deleted`
+- `channel.created` (to its creator), `channel.updated`, `channel.deleted`
+- `member.joined`, `member.updated`, `member.left`
 - `room.created`, `room.updated`, `room.deleted`
-- `voice.joined`, `voice.left` (`{ roomId, userId }`)
-- `user.updated`, `presence.online`, `presence.offline`
+- `message.created`, `message.updated`, `message.deleted`
+- `voice.joined`, `voice.left` (`{ channelId, roomId, userId }`)
+- `dock.updated` (to the user's own sockets)
+- `user.updated`, `presence.online`, `presence.offline` (to the user and
+  everyone who shares a channel with them)
 
-The first start with an empty database prints a one-time owner invite link to
-the log.
+The first start with an empty database creates a channel "My channel" with a
+"Lounge" room and prints a one-time invite for it to the log; whoever joins
+with it becomes the channel's owner. (In general, whoever joins a channel that
+has no members becomes its owner; only the seeded channel can be in that state.)
 
 ### Payload details (as implemented in teamspoken-api)
 
-These fill in details the table above leaves open; routes and event names are
-unchanged.
+These fill in details the table above leaves open.
 
 - Objects:
-  - `User`: `{ id, nickname, color, role, createdAt }` (`role` is `owner` or
-    `member`, `color` is `#rrggbb`, times are ISO 8601 strings).
-  - `Room`: `{ id, name, position, createdAt, voice: [userId] }`.
+  - `User`: `{ id, nickname, color, createdAt }` (`color` is `#rrggbb`, times
+    are ISO 8601 strings).
+  - `Channel`: `{ id, name, initials, customInitials, color, createdAt }`.
+    `initials` is always set: 1 to 3 letters or digits, upper-cased, derived
+    from the first two words of the name ("Game night" → "GN") unless set
+    explicitly (`customInitials: true`). No emoji or symbols.
+  - `MyChannel`: `Channel & { role }`, role `owner`, `admin` or `member`.
+  - `Member`: `User & { role, joinedAt, online }`.
+  - `Room`: `{ id, channelId, name, position, chatEnabled, createdAt, voice: [userId] }`.
   - `Message`: `{ id, roomId, authorId, body, createdAt, editedAt }`
     (`editedAt` is `null` until edited).
+  - `Invite`: `{ code, channelId, createdBy, maxUses, uses, expiresAt, createdAt, url }`
+    (`createdBy` is `null` for the seeded owner invite).
 - Responses:
   - `GET /api/health` → `{ ok: true }`.
-  - `POST /api/auth/join` → `201 { user }`; the first user to join (via the
-    owner invite) gets `role: "owner"`.
+  - `GET /api/invites/:code` → `{ valid: true, channel: { name, initials, color } }`
+    or `{ valid: false, channel: null }` (expired, used up, revoked or unknown).
+  - `POST /api/auth/join` → `201 { user, channel: MyChannel }`.
+  - `POST /api/invites/:code/accept` → `201 { channel: MyChannel }` when
+    joined; `200 { channel }` if already a member (no use is consumed);
+    `400 invalid_invite` otherwise.
   - `POST /api/auth/logout` → `{ ok: true }`.
   - `PATCH /api/me` → `{ user }`; nickname 2 to 32 characters, trimmed,
     unique ignoring case; `color` any `#rrggbb`.
-  - `GET /api/users` → `{ users: [User & { online: boolean }] }`.
-  - `POST /api/invites` → `201 { code, url }`; `maxUses` 1 to 100 (default 1),
-    `expiresInHours` 1 to 720 (default 168). `url` is `PUBLIC_URL/invite/<code>`.
-  - `GET /api/rooms` → `{ rooms: [Room] }`, ordered by `position`.
-  - `POST /api/rooms` → `201 { room }`; `PATCH /api/rooms/:id` `{ name }` →
-    `{ room }`; `DELETE` → `{ ok: true }`. Name 1 to 50 characters, trimmed.
+  - `PUT /api/me/channels/order` → `{ channels: [MyChannel] }`; `channelIds`
+    must list each of my channels exactly once (`400 validation_error`
+    otherwise). Channels I join or create later go to the end.
+  - `GET /api/channels` → `{ channels: [MyChannel] }`, in dock order.
+  - `POST /api/channels` → `201 { channel: MyChannel }`; name 1 to 50
+    characters, trimmed; `color` defaults to a random avatar colour. The
+    channel starts with one room, "Lounge".
+  - `PATCH /api/channels/:id` → `{ channel: MyChannel }`; `initials: null`
+    goes back to derived initials.
+  - `DELETE /api/channels/:id` → `{ ok: true }`.
+  - `GET /api/channels/:id/members` → `{ members: [Member] }`, by join time.
+  - `PATCH /api/channels/:id/members/:userId` → `{ member }`. Changing your own
+    role is `400 invalid_role_change`. `role: "owner"` makes the target the
+    owner and the previous owner an admin.
+  - `DELETE /api/channels/:id/members/:userId` → `{ ok: true }`. The owner
+    leaving is `409 owner_cannot_leave`; an admin kicking an admin or the owner
+    is `403`.
+  - `GET /api/channels/:id/invites` → `{ invites: [Invite] }`, newest first,
+    usable ones only.
+  - `POST /api/channels/:id/invites` → `201 { code, url }`; `maxUses` 1 to 100
+    (default 1), `expiresInHours` 1 to 720 (default 168). `url` is
+    `PUBLIC_URL/invite/<code>`.
+  - `DELETE /api/channels/:id/invites/:code` → `{ ok: true }`.
+  - `GET /api/channels/:id/rooms` → `{ rooms: [Room] }`, ordered by `position`.
+  - `POST /api/channels/:id/rooms` → `201 { room }`; name 1 to 50 characters,
+    trimmed; added last.
+  - `PATCH /api/rooms/:id` → `{ room }`. `position` moves the room to that
+    index in its channel (clamped to the end) and renumbers the others 0..n-1.
+  - `DELETE /api/rooms/:id` → `{ ok: true }`.
   - `GET /api/rooms/:id/messages` → `{ messages: [Message], hasMore }`,
     newest first; pass the last (oldest) message id as `before` for the next
-    page. `limit` 1 to 100, default 50.
-  - `POST /api/rooms/:id/messages` → `201 { message }` (body is trimmed).
+    page. `limit` 1 to 100, default 50. Readable even when chat is off.
+  - `POST /api/rooms/:id/messages` → `201 { message }` (body is trimmed);
+    `403 chat_disabled` for members when the room's chat is off.
   - `POST /api/rooms/:id/voice-token` → `{ token, url }`; LiveKit room
     `room_<roomId>`, identity = user id, name = nickname.
 - Errors: `{ error: { code, message } }` with codes such as
-  `validation_error` (400), `invalid_invite` (400), `invalid_json` (400),
-  `unauthorized` (401), `invalid_signature` (401), `forbidden` (403),
-  `forbidden_origin` (403), `not_found` (404), `nickname_taken` (409),
+  `validation_error` (400), `invalid_invite` (400), `invalid_role_change`
+  (400), `invalid_json` (400), `unauthorized` (401), `invalid_signature`
+  (401), `forbidden` (403), `chat_disabled` (403), `forbidden_origin` (403),
+  `not_found` (404), `nickname_taken` (409), `owner_cannot_leave` (409),
   `unsupported_media_type` (415), `rate_limited` (429), `internal_error` (500).
-- Every `POST`, `PATCH` and `DELETE` must send `Content-Type:
+- Every `POST`, `PUT`, `PATCH` and `DELETE` must send `Content-Type:
   application/json`, even with no body (an empty body is accepted).
-- WebSocket event `data`: `message.*` and `user.updated` carry the full
-  object (`message.deleted` carries `{ id, roomId }`), `room.created` and
-  `room.updated` carry a `Room`, `room.deleted` carries `{ id }`,
-  `presence.online` / `presence.offline` carry `{ userId }`. The socket only
-  accepts upgrades whose `Origin` is the `PUBLIC_URL` origin. Initial online
-  state comes from `GET /api/users`.
+- WebSocket event `data`:
+  - `channel.created`: `MyChannel`; `channel.updated`: `Channel`;
+    `channel.deleted`: `{ id }`.
+  - `member.joined` / `member.updated`: `{ channelId, member: Member }`
+    (sent to the joiner too); `member.left`: `{ channelId, userId, kicked }`,
+    sent to the remaining members and to the user who left or was kicked, who
+    gets nothing more from that channel afterwards.
+  - `room.created` / `room.updated`: `Room` (with `chatEnabled`); moving a
+    room sends `room.updated` for every room whose position changed;
+    `room.deleted`: `{ id, channelId }`.
+  - `message.*`: the full `Message` (`message.deleted` carries `{ id, roomId }`).
+  - `dock.updated`: `{ channelIds }` in the new order.
+  - `user.updated`: `User`; `presence.online` / `presence.offline`:
+    `{ userId }`. Initial online state comes from the members list.
+  - The socket only accepts upgrades whose `Origin` is the `PUBLIC_URL` origin.
+- Voice: kicking or leaving removes the user from that channel's voice
+  presence (`voice.left`) and asks LiveKit to disconnect them; deleting a room
+  or channel ends its LiveKit calls (both best effort). LiveKit tokens cannot
+  be revoked, so a kicked user's token stays valid until it expires (at most
+  6 h); the webhook ignores people who are no longer members, so they do not
+  show up in presence, but LiveKit itself would still let them in.
 
 ## Media settings (planned, steps 2 and 3)
 
@@ -173,7 +271,10 @@ unchanged.
 
 ## Security
 
-- Invite-only sign-up; invites can expire, have a use limit and be revoked.
+- Invite-only sign-up; invites belong to one channel and can expire, have a use
+  limit and be revoked.
+- Channel data (rooms, messages, members, voice tokens, events) is only served
+  to that channel's members; others get 404.
 - Session tokens are 256-bit random values; only SHA-256 hashes are stored.
 - Cookies are httpOnly, Secure and SameSite=Lax; state-changing requests
   require `Content-Type: application/json`, which blocks simple-form CSRF.

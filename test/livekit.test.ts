@@ -2,12 +2,21 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { AccessToken, TokenVerifier } from 'livekit-server-sdk'
-import { as, ownerAndMember, setup, type TestApp, testConfig } from './helpers.ts'
+import {
+  as,
+  call,
+  loungeId as channelLounge,
+  createChannel,
+  invite,
+  join,
+  ownerAndMember,
+  rooms,
+  setup,
+  type TestApp,
+  testConfig,
+} from './helpers.ts'
 
-async function loungeId(app: TestApp, session: string): Promise<string> {
-  const res = await app.inject({ method: 'GET', url: '/api/rooms', ...as(session) })
-  return res.json().rooms[0].id
-}
+const loungeId = (app: TestApp, session: string) => channelLounge(app, session, app.channelId)
 
 /** Signs a webhook body the way LiveKit does: a JWT carrying the body's SHA-256. */
 async function signWebhook(body: string, secret = testConfig.LIVEKIT_API_SECRET) {
@@ -86,20 +95,21 @@ test('webhook rejects a missing or bad signature', async (t) => {
   assert.equal(wrongBody.statusCode, 401)
 })
 
-test('webhooks drive voice presence in GET /api/rooms', async (t) => {
+async function sendSigned(app: TestApp, payload: object) {
+  const hook = webhook(app, payload)
+  const res = await hook.send(await signWebhook(hook.body))
+  assert.equal(res.statusCode, 200, res.body)
+}
+
+const voiceOf = async (app: TestApp, session: string) =>
+  ((await rooms(app, session, app.channelId))[0] as unknown as { voice: string[] }).voice
+
+test('webhooks drive voice presence in the channel rooms list', async (t) => {
   const app = await setup(t)
   const { owner, member } = await ownerAndMember(app)
   const roomId = await loungeId(app, owner.session)
   const room = { name: `room_${roomId}` }
-  const voiceOf = async () =>
-    (await app.inject({ method: 'GET', url: '/api/rooms', ...as(owner.session) })).json().rooms[0]
-      .voice
-
-  const send = async (payload: object) => {
-    const hook = webhook(app, payload)
-    const res = await hook.send(await signWebhook(hook.body))
-    assert.equal(res.statusCode, 200, res.body)
-  }
+  const send = (payload: object) => sendSigned(app, payload)
 
   await send({
     event: 'participant_joined',
@@ -111,7 +121,7 @@ test('webhooks drive voice presence in GET /api/rooms', async (t) => {
     room,
     participant: { sid: 'PA_2', identity: owner.user.id },
   })
-  assert.deepEqual(await voiceOf(), [member.user.id, owner.user.id])
+  assert.deepEqual(await voiceOf(app, owner.session), [member.user.id, owner.user.id])
 
   // A stale "left" from an older connection of the same user is ignored.
   await send({
@@ -119,15 +129,57 @@ test('webhooks drive voice presence in GET /api/rooms', async (t) => {
     room,
     participant: { sid: 'PA_old', identity: member.user.id },
   })
-  assert.deepEqual(await voiceOf(), [member.user.id, owner.user.id])
+  assert.deepEqual(await voiceOf(app, owner.session), [member.user.id, owner.user.id])
 
   await send({
     event: 'participant_left',
     room,
     participant: { sid: 'PA_1', identity: member.user.id },
   })
-  assert.deepEqual(await voiceOf(), [owner.user.id])
+  assert.deepEqual(await voiceOf(app, owner.session), [owner.user.id])
 
   await send({ event: 'room_finished', room })
-  assert.deepEqual(await voiceOf(), [])
+  assert.deepEqual(await voiceOf(app, owner.session), [])
+})
+
+test('voice presence ignores people who are not channel members', async (t) => {
+  const app = await setup(t)
+  const { owner } = await ownerAndMember(app)
+  const other = await createChannel(app, owner.session, 'Other')
+  const outsider = await join(app, await invite(app, owner.session, other.id), 'Outsider')
+  const roomId = await loungeId(app, owner.session)
+  await sendSigned(app, {
+    event: 'participant_joined',
+    room: { name: `room_${roomId}` },
+    participant: { sid: 'PA_x', identity: outsider.user.id },
+  })
+  assert.deepEqual(await voiceOf(app, owner.session), [])
+})
+
+test('a kicked member drops out of voice presence and cannot get a token', async (t) => {
+  const app = await setup(t)
+  const { owner, member } = await ownerAndMember(app)
+  const roomId = await loungeId(app, owner.session)
+  for (const [sid, user] of [
+    ['PA_1', member.user],
+    ['PA_2', owner.user],
+  ] as const) {
+    await sendSigned(app, {
+      event: 'participant_joined',
+      room: { name: `room_${roomId}` },
+      participant: { sid, identity: user.id },
+    })
+  }
+  assert.deepEqual(await voiceOf(app, owner.session), [member.user.id, owner.user.id])
+
+  const kick = await call(
+    app,
+    owner.session,
+    'DELETE',
+    `/api/channels/${app.channelId}/members/${member.user.id}`,
+  )
+  assert.equal(kick.statusCode, 200)
+  assert.deepEqual(await voiceOf(app, owner.session), [owner.user.id])
+  const token = await call(app, member.session, 'POST', `/api/rooms/${roomId}/voice-token`, {})
+  assert.equal(token.statusCode, 404)
 })

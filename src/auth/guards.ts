@@ -1,7 +1,9 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
+import { type Channel, type ChannelRole, getChannel, getRole } from '../db/channels.ts'
+import { getRoom, type Room } from '../db/rooms.ts'
 import { findSessionUserId } from '../db/sessions.ts'
 import { getUser } from '../db/users.ts'
-import { forbidden, unauthorized } from '../errors.ts'
+import { forbidden, notFound, unauthorized } from '../errors.ts'
 import { hashToken, SESSION_COOKIE } from './session.ts'
 
 /** preHandler: resolves the session cookie to a user or fails with 401. */
@@ -16,14 +18,56 @@ export async function requireUser(request: FastifyRequest, _reply: FastifyReply)
   request.sessionHash = hash
 }
 
-/** preHandler: like requireUser, but the user must also be the group owner. */
-export async function requireOwner(request: FastifyRequest, reply: FastifyReply) {
-  await requireUser(request, reply)
-  if (request.user?.role !== 'owner') throw forbidden()
-}
-
 /** For handlers behind requireUser: returns the signed-in user. */
 export function currentUser(request: FastifyRequest) {
   if (!request.user) throw unauthorized()
   return request.user
+}
+
+const RANK: Record<ChannelRole, number> = { member: 0, admin: 1, owner: 2 }
+
+/** True if `role` is at least `min` (owner > admin > member). */
+export const atLeast = (role: ChannelRole, min: ChannelRole) => RANK[role] >= RANK[min]
+
+const ROLE_REQUIRED: Record<ChannelRole, string> = {
+  member: 'You are not a member of this channel',
+  admin: 'Only channel admins and the owner can do this',
+  owner: 'Only the channel owner can do this',
+}
+
+function checkRole(role: ChannelRole, min: ChannelRole) {
+  if (!atLeast(role, min)) throw forbidden(ROLE_REQUIRED[min])
+}
+
+/**
+ * Resolves a channel for the signed-in user. Non-members get 404, as if the
+ * channel did not exist; members without `min` role get 403.
+ */
+export function channelAccess(
+  request: FastifyRequest,
+  channelId: string,
+  min: ChannelRole = 'member',
+): { channel: Channel; role: ChannelRole } {
+  const user = currentUser(request)
+  const { db } = request.server
+  const role = getRole(db, channelId, user.id)
+  const channel = role && getChannel(db, channelId)
+  if (!role || !channel) throw notFound('Channel')
+  checkRole(role, min)
+  return { channel, role }
+}
+
+/** Like channelAccess, for a room: the user must be a member of the room's channel. */
+export function roomAccess(
+  request: FastifyRequest,
+  roomId: string,
+  min: ChannelRole = 'member',
+): { room: Room; role: ChannelRole } {
+  const user = currentUser(request)
+  const { db } = request.server
+  const room = getRoom(db, roomId)
+  const role = room && getRole(db, room.channelId, user.id)
+  if (!room || !role) throw notFound('Room')
+  checkRole(role, min)
+  return { room, role }
 }

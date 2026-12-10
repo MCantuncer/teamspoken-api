@@ -11,13 +11,15 @@ export const testConfig: Config = {
   LIVEKIT_URL: 'ws://localhost:7880',
   LIVEKIT_API_KEY: 'devkey',
   LIVEKIT_API_SECRET: 'secret-secret-secret-secret-secret',
-  GROUP_NAME: 'Test Group',
   COOKIE_SECURE: true,
   TRUST_PROXY: false,
   LOG_LEVEL: 'silent',
 }
 
-export type TestApp = FastifyInstance & { ownerCode: string }
+/** A fresh app plus the bootstrap channel and its one-time owner invite. */
+export type TestApp = FastifyInstance & { ownerCode: string; channelId: string }
+
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 /** A fresh app on an in-memory database, plus the bootstrap owner invite code. */
 export async function setup(t: { after: (fn: () => Promise<void>) => void }): Promise<TestApp> {
@@ -25,10 +27,12 @@ export async function setup(t: { after: (fn: () => Promise<void>) => void }): Pr
   const app = await buildApp({ config: testConfig, db, logger: false })
   t.after(() => app.close())
   const row = db
-    .prepare<[], { code: string }>('SELECT code FROM invites WHERE created_by IS NULL')
+    .prepare<[], { code: string; channel_id: string }>(
+      'SELECT code, channel_id FROM invites WHERE created_by IS NULL',
+    )
     .get()
   if (!row) throw new Error('no owner invite')
-  return Object.assign(app, { ownerCode: row.code })
+  return Object.assign(app, { ownerCode: row.code, channelId: row.channel_id })
 }
 
 export function sessionCookie(res: LightMyRequestResponse): string {
@@ -37,27 +41,77 @@ export function sessionCookie(res: LightMyRequestResponse): string {
   return cookie.value
 }
 
-/** Joins with an invite and returns the session cookie value. */
+export const as = (session: string) => ({ cookies: { ts_session: session } })
+
+/**
+ * A request as a signed-in user. Writes always send JSON (the CSRF rule), with
+ * an empty body when there is no payload.
+ */
+export function call(
+  app: FastifyInstance,
+  session: string | null,
+  method: Method,
+  url: string,
+  payload?: object,
+) {
+  return app.inject({
+    method,
+    url,
+    ...(session ? as(session) : {}),
+    ...(method === 'GET'
+      ? {}
+      : payload === undefined
+        ? { headers: { 'content-type': 'application/json' } }
+        : { payload }),
+  })
+}
+
+/** Signs up with an invite and returns the session cookie value, user and joined channel. */
 export async function join(app: FastifyInstance, code: string, nickname: string) {
   const res = await app.inject({
     method: 'POST',
     url: '/api/auth/join',
     payload: { code, nickname },
   })
-  return { res, session: sessionCookie(res), user: res.json().user }
+  const body = res.json()
+  return { res, session: sessionCookie(res), user: body.user, channel: body.channel }
 }
 
-/** Owner and one member, both signed in. */
+export type Account = Awaited<ReturnType<typeof join>>
+
+/** Creates an invite for the channel as `session` (an owner or admin) and returns its code. */
+export async function invite(app: FastifyInstance, session: string, channelId: string) {
+  const res = await call(app, session, 'POST', `/api/channels/${channelId}/invites`, {
+    maxUses: 10,
+  })
+  if (res.statusCode !== 201) throw new Error(`invite failed: ${res.statusCode} ${res.body}`)
+  return res.json().code as string
+}
+
+/** Owner and one member of the bootstrap channel, both signed in. */
 export async function ownerAndMember(app: TestApp) {
   const owner = await join(app, app.ownerCode, 'Owner')
-  const invite = await app.inject({
-    method: 'POST',
-    url: '/api/invites',
-    cookies: { ts_session: owner.session },
-    payload: {},
-  })
-  const member = await join(app, invite.json().code, 'Member')
+  const member = await join(app, await invite(app, owner.session, app.channelId), 'Member')
   return { owner, member }
 }
 
-export const as = (session: string) => ({ cookies: { ts_session: session } })
+/** Creates a channel as `session` and returns it. */
+export async function createChannel(app: FastifyInstance, session: string, name: string) {
+  const res = await call(app, session, 'POST', '/api/channels', { name })
+  if (res.statusCode !== 201) throw new Error(`create channel failed: ${res.body}`)
+  return res.json().channel as { id: string; name: string; role: string }
+}
+
+/** Rooms of a channel, as `session` sees them. */
+export async function rooms(app: FastifyInstance, session: string, channelId: string) {
+  const res = await call(app, session, 'GET', `/api/channels/${channelId}/rooms`)
+  if (res.statusCode !== 200) throw new Error(`rooms failed: ${res.statusCode} ${res.body}`)
+  return res.json().rooms as { id: string; name: string; chatEnabled: boolean }[]
+}
+
+/** The id of the channel's first room (the seeded Lounge). */
+export async function loungeId(app: FastifyInstance, session: string, channelId: string) {
+  const [first] = await rooms(app, session, channelId)
+  if (!first) throw new Error('no rooms')
+  return first.id
+}

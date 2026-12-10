@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { as, join, ownerAndMember, setup } from './helpers.ts'
+import { as, call, invite, join, ownerAndMember, setup } from './helpers.ts'
 
 test('health is public', async (t) => {
   const app = await setup(t)
@@ -9,17 +9,21 @@ test('health is public', async (t) => {
   assert.deepEqual(res.json(), { ok: true })
 })
 
-test('invite validation', async (t) => {
+test('invite validation names the channel', async (t) => {
   const app = await setup(t)
   const ok = await app.inject({ method: 'GET', url: `/api/invites/${app.ownerCode}` })
   assert.equal(ok.statusCode, 200)
-  assert.deepEqual(ok.json(), { valid: true, groupName: 'Test Group' })
+  const body = ok.json()
+  assert.equal(body.valid, true)
+  assert.deepEqual(Object.keys(body.channel).sort(), ['color', 'initials', 'name'])
+  assert.equal(body.channel.name, 'My channel')
+  assert.equal(body.channel.initials, 'MC')
 
   const bad = await app.inject({ method: 'GET', url: '/api/invites/nope' })
-  assert.deepEqual(bad.json(), { valid: false, groupName: 'Test Group' })
+  assert.deepEqual(bad.json(), { valid: false, channel: null })
 })
 
-test('first joiner becomes owner, gets a secure session cookie', async (t) => {
+test('first joiner becomes owner of the bootstrap channel, gets a secure cookie', async (t) => {
   const app = await setup(t)
   const res = await app.inject({
     method: 'POST',
@@ -27,10 +31,13 @@ test('first joiner becomes owner, gets a secure session cookie', async (t) => {
     payload: { code: app.ownerCode, nickname: '  Alice  ' },
   })
   assert.equal(res.statusCode, 201)
-  const { user } = res.json()
+  const { user, channel } = res.json()
   assert.equal(user.nickname, 'Alice')
-  assert.equal(user.role, 'owner')
+  assert.equal(user.role, undefined, 'roles are per channel')
   assert.match(user.color, /^#[0-9a-f]{6}$/)
+  assert.equal(channel.id, app.channelId)
+  assert.equal(channel.name, 'My channel')
+  assert.equal(channel.role, 'owner')
 
   const cookie = res.cookies.find((c) => c.name === 'ts_session')
   assert.ok(cookie)
@@ -73,14 +80,11 @@ test('join rejects an unknown invite', async (t) => {
 
 test('join rejects a duplicate nickname case-insensitively, without using the invite', async (t) => {
   const app = await setup(t)
-  const { member } = await ownerAndMember(app)
-  const invite = await app.inject({
-    method: 'POST',
-    url: '/api/invites',
-    ...as(member.session),
-    payload: { maxUses: 1 },
+  const { owner } = await ownerAndMember(app)
+  const res = await call(app, owner.session, 'POST', `/api/channels/${app.channelId}/invites`, {
+    maxUses: 1,
   })
-  const { code } = invite.json()
+  const { code } = res.json()
   const dup = await app.inject({
     method: 'POST',
     url: '/api/auth/join',
@@ -91,7 +95,7 @@ test('join rejects a duplicate nickname case-insensitively, without using the in
   // The failed attempt did not consume the single use.
   const ok = await join(app, code, 'Carol')
   assert.equal(ok.res.statusCode, 201)
-  assert.equal(ok.user.role, 'member')
+  assert.equal(ok.channel.role, 'member')
 })
 
 test('join validates nickname length', async (t) => {
@@ -110,14 +114,12 @@ test('join validates nickname length', async (t) => {
 test('invite with maxUses is used up after that many joins', async (t) => {
   const app = await setup(t)
   const owner = await join(app, app.ownerCode, 'Owner')
-  const invite = await app.inject({
-    method: 'POST',
-    url: '/api/invites',
-    ...as(owner.session),
-    payload: { maxUses: 2, expiresInHours: 1 },
+  const created = await call(app, owner.session, 'POST', `/api/channels/${app.channelId}/invites`, {
+    maxUses: 2,
+    expiresInHours: 1,
   })
-  assert.equal(invite.statusCode, 201)
-  const { code, url } = invite.json()
+  assert.equal(created.statusCode, 201)
+  const { code, url } = created.json()
   assert.equal(url, `http://localhost:5173/invite/${code}`)
   await join(app, code, 'One')
   await join(app, code, 'Two')
@@ -129,15 +131,30 @@ test('invite with maxUses is used up after that many joins', async (t) => {
   assert.equal(third.json().error.code, 'invalid_invite')
 })
 
+test('invite options are validated', async (t) => {
+  const app = await setup(t)
+  const owner = await join(app, app.ownerCode, 'Owner')
+  for (const payload of [{ maxUses: 0 }, { maxUses: 101 }, { expiresInHours: 721 }]) {
+    const res = await call(app, owner.session, 'POST', `/api/channels/${app.channelId}/invites`, {
+      ...payload,
+    })
+    assert.equal(res.statusCode, 400, JSON.stringify(payload))
+  }
+})
+
 test('expired and revoked invites are invalid', async (t) => {
   const app = await setup(t)
   const owner = await join(app, app.ownerCode, 'Owner')
-  const create = () =>
-    app.inject({ method: 'POST', url: '/api/invites', ...as(owner.session), payload: {} })
-  const expired = (await create()).json().code
-  const revoked = (await create()).json().code
+  const expired = await invite(app, owner.session, app.channelId)
+  const revoked = await invite(app, owner.session, app.channelId)
   app.db.prepare('UPDATE invites SET expires_at = ? WHERE code = ?').run(Date.now() - 1, expired)
-  app.db.prepare('UPDATE invites SET revoked = 1 WHERE code = ?').run(revoked)
+  const revoke = await call(
+    app,
+    owner.session,
+    'DELETE',
+    `/api/channels/${app.channelId}/invites/${revoked}`,
+  )
+  assert.equal(revoke.statusCode, 200)
   for (const code of [expired, revoked]) {
     const check = await app.inject({ method: 'GET', url: `/api/invites/${code}` })
     assert.equal(check.json().valid, false)
@@ -155,10 +172,22 @@ test('protected routes require a session', async (t) => {
   const routes = [
     ['GET', '/api/me'],
     ['PATCH', '/api/me'],
-    ['GET', '/api/users'],
-    ['POST', '/api/invites'],
-    ['GET', '/api/rooms'],
-    ['POST', '/api/rooms'],
+    ['PUT', '/api/me/channels/order'],
+    ['GET', '/api/channels'],
+    ['POST', '/api/channels'],
+    ['PATCH', '/api/channels/x'],
+    ['DELETE', '/api/channels/x'],
+    ['GET', '/api/channels/x/members'],
+    ['PATCH', '/api/channels/x/members/y'],
+    ['DELETE', '/api/channels/x/members/y'],
+    ['GET', '/api/channels/x/invites'],
+    ['POST', '/api/channels/x/invites'],
+    ['DELETE', '/api/channels/x/invites/y'],
+    ['POST', '/api/invites/x/accept'],
+    ['GET', '/api/channels/x/rooms'],
+    ['POST', '/api/channels/x/rooms'],
+    ['PATCH', '/api/rooms/x'],
+    ['DELETE', '/api/rooms/x'],
     ['GET', '/api/rooms/x/messages'],
     ['POST', '/api/rooms/x/messages'],
     ['POST', '/api/rooms/x/voice-token'],
@@ -173,6 +202,21 @@ test('protected routes require a session', async (t) => {
   }
 })
 
+test('the old flat routes are gone', async (t) => {
+  const app = await setup(t)
+  const owner = await join(app, app.ownerCode, 'Owner')
+  for (const [method, url] of [
+    ['GET', '/api/rooms'],
+    ['POST', '/api/rooms'],
+    ['POST', '/api/invites'],
+    ['GET', '/api/users'],
+  ] as const) {
+    const res = await call(app, owner.session, method, url, method === 'GET' ? undefined : {})
+    assert.equal(res.statusCode, 404, `${method} ${url}`)
+    assert.equal(res.json().error.code, 'not_found')
+  }
+})
+
 test('writes must be application/json (CSRF)', async (t) => {
   const app = await setup(t)
   const res = await app.inject({
@@ -183,11 +227,21 @@ test('writes must be application/json (CSRF)', async (t) => {
   })
   assert.equal(res.statusCode, 415)
   assert.equal(res.json().error.code, 'unsupported_media_type')
+
+  const owner = await join(app, app.ownerCode, 'Alice')
+  const order = await app.inject({
+    method: 'PUT',
+    url: '/api/me/channels/order',
+    headers: { 'content-type': 'text/plain' },
+    payload: JSON.stringify({ channelIds: [app.channelId] }),
+    ...as(owner.session),
+  })
+  assert.equal(order.statusCode, 415)
 })
 
-test('me, patch me and users', async (t) => {
+test('me and patch me', async (t) => {
   const app = await setup(t)
-  const { owner, member } = await ownerAndMember(app)
+  const { owner } = await ownerAndMember(app)
 
   const me = await app.inject({ method: 'GET', url: '/api/me', ...as(owner.session) })
   assert.equal(me.statusCode, 200)
@@ -219,25 +273,14 @@ test('me, patch me and users', async (t) => {
   })
   assert.equal(badColor.statusCode, 400)
 
-  const users = await app.inject({ method: 'GET', url: '/api/users', ...as(member.session) })
-  assert.deepEqual(
-    users.json().users.map((u: { nickname: string; online: boolean }) => [u.nickname, u.online]),
-    [
-      ['Boss', false],
-      ['Member', false],
-    ],
-  )
+  const empty = await call(app, owner.session, 'PATCH', '/api/me', {})
+  assert.equal(empty.statusCode, 400)
 })
 
 test('logout ends the session', async (t) => {
   const app = await setup(t)
   const owner = await join(app, app.ownerCode, 'Owner')
-  const res = await app.inject({
-    method: 'POST',
-    url: '/api/auth/logout',
-    headers: { 'content-type': 'application/json' },
-    ...as(owner.session),
-  })
+  const res = await call(app, owner.session, 'POST', '/api/auth/logout')
   assert.equal(res.statusCode, 200)
   const cleared = res.cookies.find((c) => c.name === 'ts_session')
   assert.equal(cleared?.value, '')

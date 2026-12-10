@@ -15,7 +15,6 @@ const configSchema = z.object({
   LIVEKIT_URL: z.url().default('ws://localhost:7880'),
   LIVEKIT_API_KEY: z.string().min(1),
   LIVEKIT_API_SECRET: z.string().min(1),
-  GROUP_NAME: z.string().trim().min(1).max(64).default('TeamSpoken'),
   COOKIE_SECURE: booleanString.default(true),
   TRUST_PROXY: booleanString.default(false),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
