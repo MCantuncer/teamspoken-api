@@ -16,6 +16,9 @@ SQLite (better-sqlite3, WAL), zod 4, livekit-server-sdk 2, Biome 2.
 
 ## Quick start
 
+Needs Node 22.18 or newer and pnpm. On an older Node, `pnpm install` stops and
+says so.
+
 ```sh
 pnpm install
 cp .env.example .env
