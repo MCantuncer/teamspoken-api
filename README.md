@@ -19,9 +19,11 @@ SQLite (better-sqlite3, WAL), zod 4, livekit-server-sdk 2, Biome 2.
 ```sh
 pnpm install
 cp .env.example .env
-docker compose -f docker-compose.dev.yml up -d   # LiveKit in dev mode (optional for chat)
 pnpm dev
 ```
+
+Chat works with that alone. Voice and screen share need a LiveKit server on your
+machine too; see [LiveKit for local voice](#livekit-for-local-voice).
 
 On the first start the API creates a channel "My channel" with a "Lounge" room
 and the log prints a single-use invite link for it (`PUBLIC_URL/invite/<code>`).
@@ -32,6 +34,32 @@ create more channels, and invites are made per channel.
 Existing databases are migrated automatically on start (migration
 `002_channels.sql`): the old group becomes one channel, "My channel", with
 everyone keeping their role.
+
+## LiveKit for local voice
+
+Either way LiveKit runs in dev mode on `ws://localhost:7880` with the key pair
+`devkey` / `secret`, which is what `.env.example` already has, and sends its
+webhooks to the API on port 3000 (that is how rooms show who is in voice).
+
+**On your machine, without Docker** (the simplest on a Mac):
+
+```sh
+brew update && brew install livekit                 # macOS
+# Linux: curl -sSL https://get.livekit.io | bash
+# Windows: download the latest release from https://github.com/livekit/livekit/releases/latest
+livekit-server --dev --config livekit.local.yaml
+```
+
+**With Docker** (Docker Desktop on Windows or macOS, Docker Engine on Linux):
+
+```sh
+docker compose -f docker-compose.dev.yml up -d
+```
+
+To try a call on one machine, open the web app in two browser profiles (or a
+normal and a private window) and join with two invites. Browsers only allow the
+microphone and screen capture on `localhost` or over HTTPS, so a call between
+different machines needs the deployed setup.
 
 ## Environment
 
