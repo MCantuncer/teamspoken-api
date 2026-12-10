@@ -225,20 +225,36 @@ These fill in details the table above leaves open.
   6 h); the webhook ignores people who are no longer members, so they do not
   show up in presence, but LiveKit itself would still let them in.
 
-## Media settings (planned, steps 2 and 3)
+## Media settings (as built in teamspoken-web)
 
-- **Screen share, two modes:**
-  - *Smooth* (games, video): `contentHint: "motion"`, `maintain-framerate`,
-    1080p60 at 8 to 12 Mbps, opt-in 1440p60. H.264 when hardware encode is
-    available, otherwise AV1. A 720p30 fallback layer for weak viewers.
-  - *Crisp* (code, text): `contentHint: "detail"`, `maintain-resolution`,
-    AV1, 5 to 15 fps, 1.5 to 3 Mbps.
-  - System or tab audio on Chrome and Edge (Firefox and Safari cannot capture it).
-- **Noise suppression:** DeepFilterNet3 in an AudioWorklet (WASM SIMD, 48 kHz)
-  by default, RNNoise as the fallback on slow devices. Browser
-  `echoCancellation` on, browser `noiseSuppression` off when the ML filter
-  runs, never two ML filters at once. Push-to-talk and a noise gate.
+- **Screen share, two modes**, the sharer's choice, switchable while sharing:
+  - *Smooth* (games, video): `contentHint: "motion"`, `maintain-framerate`, up
+    to 1080p60 at 8 Mbit/s. When the line or the machine cannot keep up, the
+    picture gets smaller, never choppy.
+  - *Crisp* (code, text): `contentHint: "detail"`, `maintain-resolution`, up to
+    1440p15 at 4 Mbit/s. Frames are dropped, never sharpness.
+  - Both capture the same thing (up to 1440p at 60 frames a second), so a change
+    of mode needs no new pick of the screen. A 720p fallback layer goes out
+    while someone needs it (1.5 Mbit/s at 30 frames in Smooth, 0.8 Mbit/s at 15
+    in Crisp), and each viewer gets the layer for the real pixels of the stream
+    on their screen.
+  - Codec: H.264 where the device encodes it in hardware, otherwise VP8. VP9
+    and AV1 are left out on purpose: for a shared screen LiveKit pins them to
+    one mode of the encoder, so Crisp could not be told apart from Smooth.
+  - Tab or system audio in stereo at 128 kbit/s on Chrome and Edge (Firefox and
+    Safari cannot capture it). Each viewer sets its volume for themselves.
+- **Noise suppression:** DeepFilterNet3 as WebAssembly in an AudioWorklet
+  (48 kHz), on by default, served from the app's own files. The browser's
+  `noiseSuppression` covers the wait for the model and is switched off once it
+  runs, so one denoiser works on the voice; `echoCancellation` and
+  `autoGainControl` stay on. A device that cannot keep up in real time, or a
+  load that fails, falls back to the browser's own suppression. The model adds
+  71 ms to the voice's way out.
+- **Push-to-talk**, and deafen closes the mic as well as the speakers.
 - **Voice codec:** Opus with in-band FEC and RED (LiveKit defaults).
+
+The numbers live in teamspoken-web: `src/features/voice/screenShare.ts` and
+`src/features/voice/noiseFilter.ts`.
 
 ## Network and hosting
 
