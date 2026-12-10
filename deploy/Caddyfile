@@ -1,0 +1,37 @@
+# Reverse proxy for one server. Certificates for both names are issued and
+# renewed automatically; both names must already point at this server.
+#
+#   APP_DOMAIN  the address people open, for example app.example.com
+#   RTC_DOMAIN  LiveKit signalling, for example rtc.example.com
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	# Checked top to bottom.
+	route {
+		# LiveKit calls this from the server itself, straight to the API. Nobody
+		# outside needs it.
+		respond /api/livekit/webhook 404
+
+		# The API: JSON and the live-events WebSocket.
+		reverse_proxy /api/* 127.0.0.1:3000
+
+		# Everything else is the web app (its own headers and caching rules apply).
+		reverse_proxy 127.0.0.1:8080
+	}
+}
+
+{$RTC_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	# LiveKit signalling (WebSocket) and its server API.
+	reverse_proxy 127.0.0.1:7880
+}

@@ -75,6 +75,12 @@ src/livekit/        tokens, webhook handling, voice presence, server API calls
 
 ## Deployment
 
-`Dockerfile` builds a production image (Node 24, prod dependencies only, runs
-as the `node` user, database in the `/app/data` volume). LiveKit must send
-webhooks to `https://<app>/api/livekit/webhook` with the same API key.
+One Linux server with Docker Compose runs everything: Caddy (HTTPS), this API,
+the web app and LiveKit. Guide: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+```sh
+cd deploy && ./setup.sh app.example.com rtc.example.com
+```
+
+`Dockerfile` builds the API image on its own (Node 24, production dependencies
+only, runs as the `node` user, database in the `/app/data` volume).
