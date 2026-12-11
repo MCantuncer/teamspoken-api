@@ -48,6 +48,9 @@ its own chat history and its own voice call.
 |---|---|
 | `users` | id, nickname, avatar colour, created_at. No role: roles are per channel |
 | `sessions` | SHA-256 hash of the session token, user id, expiry |
+| `users` login columns | `email` (as typed), `email_key` (lower-cased, unique), `email_verified_at`, `password_hash` (scrypt, `scrypt$N$r$p$salt$key`), `failed_logins`, `locked_until`; all `NULL` on accounts made before emails |
+| `email_verifications` | SHA-256 hash of a "confirm your email" token, user id, the email it was sent to, expiry (24 h) |
+| `password_resets` | SHA-256 hash of a "forgot password" token, user id, expiry (30 min) |
 | `sign_in_links` | SHA-256 hash of a one-time sign-in token, user id, expiry; deleted when used |
 | `channels` | id, name, initials (1 to 3 letters or digits, `NULL` = derived from the name), colour, created_at |
 | `channel_members` | channel id, user id, role (`owner`, `admin` or `member`), position (that user's dock order), joined_at. At most one owner per channel |
@@ -74,8 +77,10 @@ Roles, per channel:
 | leave the channel | yes | yes | no (hand ownership over or delete it first) |
 
 Sign-up only happens through an invite, and every invite belongs to a channel:
-joining with it as a new user creates the account and makes it a member of that
-channel. A signed-in user who opens another channel's invite just joins that
+joining with it as a new user (nickname, email and password) creates the
+account and makes it a member of that channel. After that, email and password
+log in from any device; the nickname is only the name people see and can
+change at any time. A signed-in user who opens another channel's invite just joins that
 channel. Any signed-in user can create a channel and becomes its owner.
 
 ## API (v1)
@@ -90,11 +95,18 @@ they did not exist.
 |---|---|---|
 | `GET /api/health` | none | liveness check |
 | `GET /api/invites/:code` | none | is this invite valid? returns `{ valid, channel }` with the channel's name |
-| `POST /api/auth/join` | none | `{ code, nickname }` → creates the user, joins the invite's channel, sets the cookie |
+| `POST /api/auth/join` | none | `{ code, nickname, email, password }` → mails a confirmation link, creates the user, joins the invite's channel, sets the cookie |
 | `POST /api/invites/:code/accept` | user | joins the invite's channel with the current account |
+| `POST /api/auth/login` | none | `{ email, password }` → sets the cookie |
+| `POST /api/auth/forgot-password` | none | `{ email }` → mails a reset link if that email has an account |
+| `POST /api/auth/reset-password` | none | `{ token, password }` → sets the password, ends every session, signs this browser in |
+| `POST /api/auth/verify-email` | none | `{ token }` → confirms the email the link was sent to |
 | `POST /api/auth/sign-in` | none | `{ token }` from a one-time sign-in link → sets the cookie for that link's user |
 | `POST /api/auth/logout` | user | ends the session |
-| `GET /api/me` | user | `{ user }` |
+| `GET /api/me` | user | `{ user, account: { email, emailVerified, hasPassword } }` |
+| `PUT /api/me/email` | user | `{ email, currentPassword? }` → adds or changes the email, mails a confirmation link |
+| `POST /api/me/email/verify` | user | mails the confirmation link again |
+| `PUT /api/me/password` | user | `{ currentPassword?, newPassword }` → sets or changes the password, ends the account's other sessions |
 | `PATCH /api/me` | user | `{ nickname?, color? }` |
 | `PUT /api/me/channels/order` | user | `{ channelIds }` → reorders my dock |
 | `GET /api/channels` | user | my channels with my role, in my dock order |
@@ -167,6 +179,27 @@ These fill in details the table above leaves open.
   - `POST /api/invites/:code/accept` → `201 { channel: MyChannel }` when
     joined; `200 { channel }` if already a member (no use is consumed);
     `400 invalid_invite` otherwise.
+  - Passwords are 8 to 128 characters, kept as typed (not trimmed). Emails
+    are trimmed, at most 254 characters, unique ignoring case
+    (`409 email_taken`).
+  - `POST /api/auth/login` → `{ user }`; `400 invalid_credentials` for an
+    unknown email, an account with no password and a wrong password alike
+    (each takes the same time); `429 account_locked` for 15 minutes after ten
+    wrong passwords in a row for that account.
+  - `POST /api/auth/forgot-password` → always `{ ok: true }`; at most one
+    email per account a minute.
+  - `POST /api/auth/reset-password` → `{ user }`; also confirms the email.
+  - `POST /api/auth/verify-email` → `{ ok: true }`; `400 invalid_link` when
+    unknown, expired, used, or for an address the account has since left.
+  - `PUT /api/me/email` → `{ account }`; `currentPassword` is required once
+    the account has a password (`400 wrong_password`). A new email starts
+    unconfirmed.
+  - `POST /api/me/email/verify` → `{ sent }` (`false` within a minute of the
+    last one, or when already confirmed); `400 no_email`.
+  - `PUT /api/me/password` → `{ ok: true }`; `currentPassword` is required
+    once the account has one (`400 wrong_password`).
+  - Reset and confirmation emails are sent in the background through Resend
+    (`RESEND_API_KEY`); without the key they are written to the log.
   - `POST /api/auth/sign-in` → `{ user }`; `400 invalid_link` when the link is
     unknown, expired or already used (one answer for all three).
   - `POST /api/auth/logout` → `{ ok: true }`.
@@ -212,7 +245,9 @@ These fill in details the table above leaves open.
   `validation_error` (400), `invalid_invite` (400), `invalid_role_change`
   (400), `invalid_json` (400), `unauthorized` (401), `invalid_signature`
   (401), `forbidden` (403), `chat_disabled` (403), `forbidden_origin` (403),
-  `not_found` (404), `nickname_taken` (409), `owner_cannot_leave` (409),
+  `not_found` (404), `invalid_credentials` (400), `wrong_password` (400),
+  `no_email` (400), `account_locked` (429), `nickname_taken` (409),
+  `email_taken` (409), `owner_cannot_leave` (409),
   `unsupported_media_type` (415), `rate_limited` (429), `internal_error` (500).
 - Every `POST`, `PUT`, `PATCH` and `DELETE` must send `Content-Type:
   application/json`, even with no body (an empty body is accepted).
@@ -315,10 +350,19 @@ web traffic out.
 - Cookies are httpOnly, Secure and SameSite=Lax; state-changing requests
   require `Content-Type: application/json`, which blocks simple-form CSRF.
 - LiveKit tokens are short-lived and scoped to one room.
-- Rate limits on join, sign-in and message endpoints.
-- No passwords, so no password reset to attack. A lost session is restored with
-  a one-time sign-in link that only someone with the server's shell can make
-  (`pnpm sign-in-link <nickname>`): 256-bit, stored as a hash, valid once and
-  for 15 minutes, used by a POST so that a link preview cannot spend it.
-- No phone numbers, emails or IDs are collected.
+- Rate limits on join, login, reset, email, sign-in, password and message
+  endpoints (10 per 10 minutes per address on the auth ones), plus a 15-minute lock on an
+  account after ten wrong passwords in a row, whatever addresses they come from.
+- Passwords are hashed with scrypt (N = 2^15, r = 8, p = 1, 16-byte salt).
+  Changing one ends every other session of the account.
+- Reset and confirmation links are 256-bit, stored as hashes, one-time and
+  spent by a POST from the page (a mail scanner or link preview only GETs).
+  "Forgot password" answers the same for every email. A reset ends every
+  session of the account. Changing the email needs the password, so a
+  browser left signed in cannot redirect resets.
+- The last way back in, for an account from before emails or while email is
+  not set up, is a one-time sign-in link that only someone with the server's
+  shell can make (`pnpm sign-in-link <nickname>`): 256-bit, stored as a hash,
+  valid once and for 15 minutes.
+- An email address is the only personal data collected; no phone numbers or IDs.
 - Optional later: LiveKit end-to-end encryption with a shared group key.

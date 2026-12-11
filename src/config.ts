@@ -21,6 +21,10 @@ const configSchema = z.object({
   LIVEKIT_API_SECRET: z.string().min(1),
   COOKIE_SECURE: booleanString.default(true),
   TRUST_PROXY: booleanString.default(false),
+  /** Resend (resend.com) API key for password reset emails; unset, emails go to the log. */
+  RESEND_API_KEY: z.preprocess((value) => value || undefined, z.string().min(1).optional()),
+  /** Sender, like `Speik <no-reply@speik.app>`; defaults to no-reply@ the PUBLIC_URL host. */
+  EMAIL_FROM: z.preprocess((value) => value || undefined, z.string().min(3).optional()),
   // Images and voice messages (Cloudflare R2, or any S3 API). Without all four, files are off.
   FILES_S3_ENDPOINT: blankAsUnset(z.url()),
   FILES_S3_BUCKET: blankAsUnset(z.string().min(1)),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { as, call, invite, join, ownerAndMember, setup } from './helpers.ts'
+import { as, call, invite, join, newEmail, ownerAndMember, PASSWORD, setup } from './helpers.ts'
 
 test('health is public', async (t) => {
   const app = await setup(t)
@@ -28,7 +28,7 @@ test('first joiner becomes owner of the bootstrap channel, gets a secure cookie'
   const res = await app.inject({
     method: 'POST',
     url: '/api/auth/join',
-    payload: { code: app.ownerCode, nickname: '  Alice  ' },
+    payload: { code: app.ownerCode, nickname: '  Alice  ', email: newEmail(), password: PASSWORD },
   })
   assert.equal(res.statusCode, 201)
   const { user, channel } = res.json()
@@ -58,7 +58,7 @@ test('owner invite is single use', async (t) => {
   const again = await app.inject({
     method: 'POST',
     url: '/api/auth/join',
-    payload: { code: app.ownerCode, nickname: 'Bob' },
+    payload: { code: app.ownerCode, nickname: 'Bob', email: newEmail(), password: PASSWORD },
   })
   assert.equal(again.statusCode, 400)
   assert.equal(again.json().error.code, 'invalid_invite')
@@ -71,7 +71,7 @@ test('join rejects an unknown invite', async (t) => {
   const res = await app.inject({
     method: 'POST',
     url: '/api/auth/join',
-    payload: { code: 'does-not-exist', nickname: 'Alice' },
+    payload: { code: 'does-not-exist', nickname: 'Alice', email: newEmail(), password: PASSWORD },
   })
   assert.equal(res.statusCode, 400)
   assert.deepEqual(Object.keys(res.json().error).sort(), ['code', 'message'])
@@ -88,7 +88,7 @@ test('join rejects a duplicate nickname case-insensitively, without using the in
   const dup = await app.inject({
     method: 'POST',
     url: '/api/auth/join',
-    payload: { code, nickname: 'mEmBeR' },
+    payload: { code, nickname: 'mEmBeR', email: newEmail(), password: PASSWORD },
   })
   assert.equal(dup.statusCode, 409)
   assert.equal(dup.json().error.code, 'nickname_taken')
@@ -104,7 +104,7 @@ test('join validates nickname length', async (t) => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/auth/join',
-      payload: { code: app.ownerCode, nickname },
+      payload: { code: app.ownerCode, nickname, email: newEmail(), password: PASSWORD },
     })
     assert.equal(res.statusCode, 400, nickname)
     assert.equal(res.json().error.code, 'validation_error')
@@ -126,7 +126,7 @@ test('invite with maxUses is used up after that many joins', async (t) => {
   const third = await app.inject({
     method: 'POST',
     url: '/api/auth/join',
-    payload: { code, nickname: 'Three' },
+    payload: { code, nickname: 'Three', email: newEmail(), password: PASSWORD },
   })
   assert.equal(third.json().error.code, 'invalid_invite')
 })
@@ -161,7 +161,7 @@ test('expired and revoked invites are invalid', async (t) => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/auth/join',
-      payload: { code, nickname: 'Late' },
+      payload: { code, nickname: 'Late', email: newEmail(), password: PASSWORD },
     })
     assert.equal(res.json().error.code, 'invalid_invite')
   }
@@ -223,7 +223,12 @@ test('writes must be application/json (CSRF)', async (t) => {
     method: 'POST',
     url: '/api/auth/join',
     headers: { 'content-type': 'text/plain' },
-    payload: JSON.stringify({ code: app.ownerCode, nickname: 'Alice' }),
+    payload: JSON.stringify({
+      code: app.ownerCode,
+      nickname: 'Alice',
+      email: newEmail(),
+      password: PASSWORD,
+    }),
   })
   assert.equal(res.statusCode, 415)
   assert.equal(res.json().error.code, 'unsupported_media_type')

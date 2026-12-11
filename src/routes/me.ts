@@ -1,9 +1,21 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { currentUser, requireUser } from '../auth/guards.ts'
+import { emailSchema, hashPassword, passwordSchema, verifyPassword } from '../auth/password.ts'
 import { colorSchema, nicknameSchema } from '../auth/profile.ts'
 import { listMyChannels, setDockOrder } from '../db/channels.ts'
-import { isNicknameTaken, updateUser } from '../db/users.ts'
+import { deleteOtherSessions } from '../db/sessions.ts'
+import {
+  emailKey,
+  getAccount,
+  getPasswordHash,
+  isEmailTaken,
+  isNicknameTaken,
+  setEmail,
+  setPasswordHash,
+  updateUser,
+} from '../db/users.ts'
+import { sendVerification } from '../email/send.ts'
 import { badRequest, conflict, parse, unauthorized } from '../errors.ts'
 
 const patchMeBody = z
@@ -11,6 +23,20 @@ const patchMeBody = z
   .refine((body) => body.nickname !== undefined || body.color !== undefined, {
     message: 'Nothing to update',
   })
+
+const passwordBody = z.object({
+  /** Required once the account has a password. */
+  currentPassword: z.string().max(1024).optional(),
+  newPassword: passwordSchema,
+})
+
+const emailBody = z.object({
+  email: emailSchema,
+  /** Required once the account has a password. */
+  currentPassword: z.string().max(1024).optional(),
+})
+
+const LIMIT = { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } }
 
 const dockOrderBody = z.object({
   channelIds: z.array(z.string().min(1).max(64)).max(1000),
@@ -20,7 +46,68 @@ export async function meRoutes(app: FastifyInstance) {
   const { db } = app
   app.addHook('preHandler', requireUser)
 
-  app.get('/me', async (request) => ({ user: currentUser(request) }))
+  /** Me, and my login: `{ email, emailVerified, hasPassword }` (no email nor password on old accounts). */
+  app.get('/me', async (request) => {
+    const user = currentUser(request)
+    return { user, account: getAccount(db, user.id) }
+  })
+
+  /** Checks `currentPassword` when the account has a password; a 400 wrong_password otherwise. */
+  async function checkPassword(userId: string, given: string | undefined) {
+    const existing = getPasswordHash(db, userId)
+    if (existing && !(given && (await verifyPassword(given, existing)))) {
+      throw badRequest('wrong_password', 'Your current password is not right')
+    }
+    return existing
+  }
+
+  /**
+   * Adds the account's email (old accounts have none) or changes it, and mails a
+   * confirmation link to it. Changing it needs the password, so a browser left
+   * signed in cannot take the account over through "Forgot password".
+   */
+  app.put('/me/email', LIMIT, async (request) => {
+    const me = currentUser(request)
+    const { email, currentPassword } = parse(emailBody, request.body)
+    await checkPassword(me.id, currentPassword)
+    const before = getAccount(db, me.id)
+    if (before.email && emailKey(before.email) === emailKey(email)) return { account: before }
+    if (isEmailTaken(db, email, me.id)) {
+      throw conflict('email_taken', 'That email already has an account')
+    }
+    setEmail(db, me.id, email)
+    sendVerification(app, me, email)
+    app.log.info({ userId: me.id, first: !before.email }, 'email set')
+    return { account: getAccount(db, me.id) }
+  })
+
+  /** Mails the confirmation link again; `sent: false` when one went out under a minute ago. */
+  app.post('/me/email/verify', LIMIT, async (request) => {
+    const me = currentUser(request)
+    const { email, emailVerified } = getAccount(db, me.id)
+    if (!email) throw badRequest('no_email', 'Add an email first')
+    if (emailVerified) return { sent: false }
+    return { sent: sendVerification(app, me, email) }
+  })
+
+  /**
+   * Sets the first password, or changes it (the current one is then required).
+   * Every other session of the account ends, so a changed password also signs
+   * out a device someone else might be using.
+   */
+  app.put('/me/password', LIMIT, async (request) => {
+    const me = currentUser(request)
+    const { currentPassword, newPassword } = parse(passwordBody, request.body)
+    const existing = await checkPassword(me.id, currentPassword)
+    setPasswordHash(db, me.id, await hashPassword(newPassword))
+    if (request.sessionHash) {
+      for (const hash of deleteOtherSessions(db, me.id, request.sessionHash)) {
+        app.hub.disconnectSession(hash)
+      }
+    }
+    app.log.info({ userId: me.id, first: !existing }, 'password set')
+    return { ok: true }
+  })
 
   app.patch('/me', async (request) => {
     const me = currentUser(request)

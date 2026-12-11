@@ -9,6 +9,7 @@ import Fastify, {
 import type { Config } from './config.ts'
 import { bootstrap } from './db/bootstrap.ts'
 import { type Db, openDatabase } from './db/database.ts'
+import { createMailer, type Mailer } from './email/mailer.ts'
 import { AppError } from './errors.ts'
 import { sweepUnsentFiles } from './files/purge.ts'
 import { type FileStore, memoryStore, storeFromConfig } from './files/store.ts'
@@ -31,6 +32,8 @@ export type BuildAppOptions = {
   /** File storage to use (tests); otherwise from FILES_STORE and the FILES_S3_* settings. */
   files?: FileStore | null
   logger?: FastifyServerOptions['logger']
+  /** Where emails go (tests); otherwise Resend, or the log without RESEND_API_KEY. */
+  mailer?: Mailer
 }
 
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -48,6 +51,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   app.decorate('db', db)
   app.decorate('hub', new Hub(db))
   app.decorate('voice', new VoicePresence())
+  app.decorate('mailer', options.mailer ?? createMailer(config, app.log))
   const files =
     options.files !== undefined
       ? options.files

@@ -92,7 +92,33 @@ The firewall also covers Docker: the API and web containers only listen on the
 server itself, and Caddy and LiveKit use the host's network, so `ufw`'s rules
 apply to them.
 
-## 5. Try a call
+## 5. Send email
+
+Speik mails two things: a link that confirms a new account's email, and the
+"Forgot password" link. They go out through [Resend](https://resend.com) (free
+up to 3,000 a month and 100 a day) from `no-reply@` your app domain. Until this
+is set up, the API writes each email to its log instead
+(`docker compose logs api | grep "Email not sent"`), which is fine for trying
+things out.
+
+1. Make a Resend account, then Domains → Add domain: your app domain
+   (`speik.app`), region Ireland (eu-west-1). Leave click and open tracking
+   off: click tracking would rewrite the links in these emails.
+2. Add each DNS record Resend lists at your DNS host. At Cloudflare set each
+   to "DNS only". Press Verify in Resend; it usually turns green in minutes.
+3. API Keys → Create API key, permission "Sending access", that domain only.
+4. Add it to `deploy/.env` on the server and restart the API:
+
+   ```sh
+   echo 'RESEND_API_KEY=re_...' >> deploy/.env
+   cd deploy && docker compose up -d api
+   ```
+
+   `EMAIL_FROM` changes the sender (default `Speik <no-reply@APP_DOMAIN>`).
+5. In the app, Settings → Email → Send again. `docker compose logs api | grep
+   email` shows `email sent`, or `email failed` with Resend's reason.
+
+## 6. Try a call
 
 1. Create an invite in the app and open it on a second device, ideally on a
    different network (a phone on mobile data is a good test).
@@ -265,10 +291,12 @@ docker compose logs -f api        # or caddy, web, livekit
   should show those requests answered with status 200. A 401 means the two
   services were started with different keys: run `./setup.sh` again.
 
-- **Someone lost their session** (cleared cookies, a new device, signed out).
-  Accounts have no password, so make them a one-time sign-in link, from the
+- **Someone forgot their password:** "Forgot password?" on the login page mails
+  them a link. If email is not set up yet, or their account is from before
+  emails and lost its session, make them a one-time sign-in link, from the
   `deploy` folder: `docker compose exec api node src/cli/sign-in-link.ts Alex`.
-  It is valid once and for 15 minutes. This is also the owner's own way back in.
+  It is valid once and for 15 minutes. Once in, they set a new password in
+  Settings. This is also the owner's own way back in.
 
 ## Not included yet
 

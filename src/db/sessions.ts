@@ -22,3 +22,13 @@ export function deleteSession(db: Db, tokenHash: string) {
 export function deleteExpiredSessions(db: Db): number {
   return db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now()).changes
 }
+
+/** Ends every session of a user except `keepHash` (all of them without it); returns the hashes ended. */
+export function deleteOtherSessions(db: Db, userId: string, keepHash = ''): string[] {
+  return db
+    .prepare<[string, string], { token_hash: string }>(
+      'DELETE FROM sessions WHERE user_id = ? AND token_hash != ? RETURNING token_hash',
+    )
+    .all(userId, keepHash)
+    .map((row) => row.token_hash)
+}
