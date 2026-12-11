@@ -8,6 +8,8 @@ export type Room = {
   position: number
   /** False: only channel admins and the owner may post. */
   chatEnabled: boolean
+  /** False: a chat-only room, with no call. */
+  voiceEnabled: boolean
   createdAt: string
 }
 
@@ -17,6 +19,7 @@ type RoomRow = {
   name: string
   position: number
   chat_enabled: number
+  voice_enabled: number
   created_at: number
 }
 
@@ -26,6 +29,7 @@ const toRoom = (row: RoomRow): Room => ({
   name: row.name,
   position: row.position,
   chatEnabled: row.chat_enabled === 1,
+  voiceEnabled: row.voice_enabled === 1,
   createdAt: toIso(row.created_at),
 })
 
@@ -51,7 +55,12 @@ export function getRoom(db: Db, id: string): Room | undefined {
   return row && toRoom(row)
 }
 
-export function createRoom(db: Db, channelId: string, name: string): Room {
+export function createRoom(
+  db: Db,
+  channelId: string,
+  name: string,
+  { voiceEnabled = true }: { voiceEnabled?: boolean | undefined } = {},
+): Room {
   const position =
     (db
       .prepare<[string], { p: number | null }>(
@@ -64,11 +73,12 @@ export function createRoom(db: Db, channelId: string, name: string): Room {
     name,
     position,
     chat_enabled: 1,
+    voice_enabled: voiceEnabled ? 1 : 0,
     created_at: Date.now(),
   }
   db.prepare(
-    `INSERT INTO rooms (id, channel_id, name, position, chat_enabled, created_at)
-     VALUES (@id, @channel_id, @name, @position, @chat_enabled, @created_at)`,
+    `INSERT INTO rooms (id, channel_id, name, position, chat_enabled, voice_enabled, created_at)
+     VALUES (@id, @channel_id, @name, @position, @chat_enabled, @voice_enabled, @created_at)`,
   ).run(row)
   return toRoom(row)
 }
@@ -76,13 +86,23 @@ export function createRoom(db: Db, channelId: string, name: string): Room {
 export function updateRoom(
   db: Db,
   id: string,
-  patch: { name?: string | undefined; chatEnabled?: boolean | undefined },
+  patch: {
+    name?: string | undefined
+    chatEnabled?: boolean | undefined
+    voiceEnabled?: boolean | undefined
+  },
 ): Room | undefined {
   if (patch.name !== undefined) {
     db.prepare('UPDATE rooms SET name = ? WHERE id = ?').run(patch.name, id)
   }
   if (patch.chatEnabled !== undefined) {
     db.prepare('UPDATE rooms SET chat_enabled = ? WHERE id = ?').run(patch.chatEnabled ? 1 : 0, id)
+  }
+  if (patch.voiceEnabled !== undefined) {
+    db.prepare('UPDATE rooms SET voice_enabled = ? WHERE id = ?').run(
+      patch.voiceEnabled ? 1 : 0,
+      id,
+    )
   }
   return getRoom(db, id)
 }
