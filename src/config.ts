@@ -17,6 +17,10 @@ const configSchema = z.object({
   LIVEKIT_API_SECRET: z.string().min(1),
   COOKIE_SECURE: booleanString.default(true),
   TRUST_PROXY: booleanString.default(false),
+  /** Resend (resend.com) API key for password reset emails; unset, emails go to the log. */
+  RESEND_API_KEY: z.preprocess((value) => value || undefined, z.string().min(1).optional()),
+  /** Sender, like `Speik <no-reply@speik.app>`; defaults to no-reply@ the PUBLIC_URL host. */
+  EMAIL_FROM: z.preprocess((value) => value || undefined, z.string().min(3).optional()),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 })
 

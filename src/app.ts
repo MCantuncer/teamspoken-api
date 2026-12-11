@@ -9,6 +9,7 @@ import Fastify, {
 import type { Config } from './config.ts'
 import { bootstrap } from './db/bootstrap.ts'
 import { type Db, openDatabase } from './db/database.ts'
+import { createMailer, type Mailer } from './email/mailer.ts'
 import { AppError } from './errors.ts'
 import { VoicePresence } from './livekit/presence.ts'
 import { Hub } from './realtime/hub.ts'
@@ -26,6 +27,8 @@ export type BuildAppOptions = {
   /** Use an already open database (tests); otherwise DATABASE_PATH is opened. */
   db?: Db
   logger?: FastifyServerOptions['logger']
+  /** Where emails go (tests); otherwise Resend, or the log without RESEND_API_KEY. */
+  mailer?: Mailer
 }
 
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -43,6 +46,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   app.decorate('db', db)
   app.decorate('hub', new Hub(db))
   app.decorate('voice', new VoicePresence())
+  app.decorate('mailer', options.mailer ?? createMailer(config, app.log))
   app.decorateRequest('user', null)
   app.decorateRequest('sessionHash', null)
   app.addHook('onClose', async () => {

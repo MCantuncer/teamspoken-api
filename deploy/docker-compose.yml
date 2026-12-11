@@ -46,6 +46,10 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY in deploy/.env (run ./setup.sh)}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET in deploy/.env (run ./setup.sh)}
       COOKIE_SECURE: "true"
+      # Confirm-email and reset-password mails go through Resend (resend.com) from
+      # no-reply@APP_DOMAIN. Unset, the API writes them to its log instead.
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-Speik <no-reply@${APP_DOMAIN}>}
       # Only Caddy and LiveKit can reach the API (the port is published on localhost only).
       TRUST_PROXY: "true"
     ports:

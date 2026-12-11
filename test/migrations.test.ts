@@ -32,7 +32,11 @@ test('002 turns the friend group into one channel and keeps everything', async (
     INSERT INTO invites VALUES ('code1', 'u1', 5, 1, NULL, 0, 1500);
   `)
 
-  assert.deepEqual(migrate(db, MIGRATIONS), ['002_channels.sql', '003_sign_in_links.sql'])
+  assert.deepEqual(migrate(db, MIGRATIONS), [
+    '002_channels.sql',
+    '003_sign_in_links.sql',
+    '004_email_logins.sql',
+  ])
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1, 'foreign keys back on')
   assert.deepEqual(db.pragma('foreign_key_check'), [])
 
@@ -101,8 +105,8 @@ test('a channel has at most one owner', async (t) => {
   const db = databaseAt001(t)
   migrate(db, MIGRATIONS)
   db.exec(`
-    INSERT INTO users VALUES ('u1', 'Alice', 'alice', '#111111', 1000);
-    INSERT INTO users VALUES ('u2', 'Bob', 'bob', '#222222', 1000);
+    INSERT INTO users (id, nickname, nickname_key, color, created_at) VALUES ('u1', 'Alice', 'alice', '#111111', 1000);
+    INSERT INTO users (id, nickname, nickname_key, color, created_at) VALUES ('u2', 'Bob', 'bob', '#222222', 1000);
     INSERT INTO channels VALUES ('c1', 'C', NULL, '#333333', 1000);
     INSERT INTO channel_members VALUES ('c1', 'u1', 'owner', 0, 1000);
   `)
@@ -124,4 +128,18 @@ test('a migration that breaks a foreign key is rolled back', async (t) => {
   assert.throws(() => migrate(db, dir), /foreign key/)
   assert.equal(db.prepare('SELECT count(*) FROM messages').pluck().get(), 0)
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1)
+})
+
+test('004 keeps existing accounts, with no password until they set one', async (t) => {
+  const db = databaseAt001(t)
+  db.exec("INSERT INTO users VALUES ('u1', 'Alice', 'alice', '#111111', 'owner', 1000)")
+  migrate(db, MIGRATIONS)
+  assert.deepEqual(
+    {
+      ...(db
+        .prepare('SELECT nickname, password_hash, failed_logins, locked_until FROM users')
+        .get() as object),
+    },
+    { nickname: 'Alice', password_hash: null, failed_logins: 0, locked_until: null },
+  )
 })
