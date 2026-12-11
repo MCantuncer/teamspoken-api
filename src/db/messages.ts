@@ -63,3 +63,12 @@ export function listMessages(
   const hasMore = rows.length > input.limit
   return { messages: rows.slice(0, input.limit).map(toMessage), hasMore }
 }
+
+export function getMessage(db: Db, id: string): Message | undefined {
+  const row = db.prepare<[string], MessageRow>('SELECT * FROM messages WHERE id = ?').get(id)
+  return row && toMessage(row)
+}
+
+export function deleteMessage(db: Db, id: string): boolean {
+  return db.prepare('DELETE FROM messages WHERE id = ?').run(id).changes === 1
+}

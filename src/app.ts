@@ -6,6 +6,7 @@ import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
 } from 'fastify'
+import { TimeOutTimers } from './channels/moderation.ts'
 import type { Config } from './config.ts'
 import { bootstrap } from './db/bootstrap.ts'
 import { type Db, openDatabase } from './db/database.ts'
@@ -13,12 +14,14 @@ import { createMailer, type Mailer } from './email/mailer.ts'
 import { AppError } from './errors.ts'
 import { VoicePresence } from './livekit/presence.ts'
 import { Hub } from './realtime/hub.ts'
+import { adminRoutes } from './routes/admin.ts'
 import { authRoutes } from './routes/auth.ts'
 import { channelRoutes } from './routes/channels.ts'
 import { healthRoutes } from './routes/health.ts'
 import { inviteRoutes, inviteUrl } from './routes/invites.ts'
 import { livekitRoutes } from './routes/livekit.ts'
 import { meRoutes } from './routes/me.ts'
+import { moderationRoutes } from './routes/moderation.ts'
 import { roomRoutes } from './routes/rooms.ts'
 import { wsRoutes } from './routes/ws.ts'
 
@@ -47,10 +50,12 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   app.decorate('hub', new Hub(db))
   app.decorate('voice', new VoicePresence())
   app.decorate('mailer', options.mailer ?? createMailer(config, app.log))
+  app.decorate('timeOuts', new TimeOutTimers())
   app.decorateRequest('user', null)
   app.decorateRequest('sessionHash', null)
   app.addHook('onClose', async () => {
     app.hub.close()
+    app.timeOuts.close()
     db.close()
   })
 
@@ -94,6 +99,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       await api.register(meRoutes)
       await api.register(channelRoutes)
       await api.register(roomRoutes)
+      await api.register(moderationRoutes)
+      await api.register(adminRoutes)
       await api.register(livekitRoutes)
       await api.register(wsRoutes)
     },

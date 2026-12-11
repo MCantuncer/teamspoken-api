@@ -1,0 +1,118 @@
+import type { FastifyInstance } from 'fastify'
+import { z } from 'zod'
+import { currentUser, requireSiteAdmin, requireUser } from '../auth/guards.ts'
+import { endVoiceCalls, removeFromChannel } from '../channels/membership.ts'
+import { announceMember } from '../channels/moderation.ts'
+import {
+  channelIdsOf,
+  deleteChannel,
+  ownedChannelIds,
+  setRole,
+  successorOf,
+} from '../db/channels.ts'
+import { listRooms } from '../db/rooms.ts'
+import { deleteOtherSessions } from '../db/sessions.ts'
+import { createSignInLink, SIGN_IN_LINK_TTL_MS, signInUrl } from '../db/signInLinks.ts'
+import {
+  countSiteAdmins,
+  deleteUser,
+  getAdminUser,
+  listAdminUsers,
+  setSiteAdmin,
+} from '../db/users.ts'
+import { badRequest, conflict, notFound, parse } from '../errors.ts'
+
+const userParams = z.object({ id: z.string().min(1).max(64) })
+const patchUserBody = z.object({ siteAdmin: z.boolean() })
+
+/**
+ * The Admin page: site admins see every account and run the instance. Anyone else gets 404 here,
+ * as if there were no such page. There is always at least one admin.
+ */
+export async function adminRoutes(app: FastifyInstance) {
+  const { db, hub } = app
+  app.addHook('preHandler', requireUser)
+  app.addHook('preHandler', requireSiteAdmin)
+
+  const withPresence = <T extends { id: string }>(user: T) => ({
+    ...user,
+    online: hub.isOnline(user.id),
+  })
+
+  app.get('/admin/users', async () => ({ users: listAdminUsers(db).map(withPresence) }))
+
+  /** Makes someone a site admin, or takes it away (also from yourself), never from the last one. */
+  app.patch('/admin/users/:id', async (request) => {
+    const me = currentUser(request)
+    const { id } = parse(userParams, request.params)
+    const { siteAdmin } = parse(patchUserBody, request.body)
+    const user = db.transaction(() => {
+      const target = getAdminUser(db, id)
+      if (!target) throw notFound('User')
+      if (target.siteAdmin && !siteAdmin && countSiteAdmins(db) === 1) {
+        throw conflict('last_admin', 'There must be at least one admin')
+      }
+      setSiteAdmin(db, id, siteAdmin)
+      return getAdminUser(db, id)
+    })()
+    if (!user) throw notFound('User')
+    hub.toUsers([id], { type: 'account.updated', data: { siteAdmin } })
+    app.log.info({ by: me.id, userId: id, siteAdmin }, 'site admin changed')
+    return { user: withPresence(user) }
+  })
+
+  /** A one-time sign-in link for the account (15 minutes), for a friend locked out of it. */
+  app.post('/admin/users/:id/sign-in-link', async (request) => {
+    const me = currentUser(request)
+    const { id } = parse(userParams, request.params)
+    if (!getAdminUser(db, id)) throw notFound('User')
+    const url = signInUrl(app.config.PUBLIC_URL, createSignInLink(db, id))
+    app.log.info({ by: me.id, userId: id }, 'sign-in link made by an admin')
+    return { url, expiresAt: new Date(Date.now() + SIGN_IN_LINK_TTL_MS).toISOString() }
+  })
+
+  /**
+   * Removes an account for good: its messages go with it. Each channel it owned passes to its
+   * highest-ranked, longest-standing member; a channel with nobody else in it is deleted.
+   */
+  app.delete('/admin/users/:id', async (request) => {
+    const me = currentUser(request)
+    const { id } = parse(userParams, request.params)
+    if (id === me.id) throw badRequest('invalid_target', 'You cannot remove your own account here')
+    const target = getAdminUser(db, id)
+    if (!target) throw notFound('User')
+    if (target.siteAdmin && countSiteAdmins(db) === 1) {
+      throw conflict('last_admin', 'There must be at least one admin')
+    }
+
+    const { handedOver, deleted } = db.transaction(() => {
+      const handedOver: { channelId: string; userId: string }[] = []
+      const deleted: { channelId: string; roomIds: string[] }[] = []
+      for (const channelId of ownedChannelIds(db, id)) {
+        const next = successorOf(db, channelId, id)
+        if (next) {
+          // One owner per channel: the old one steps down before the new one steps up.
+          setRole(db, channelId, id, 'member')
+          setRole(db, channelId, next, 'owner')
+          handedOver.push({ channelId, userId: next })
+        } else {
+          deleted.push({ channelId, roomIds: listRooms(db, channelId).map((room) => room.id) })
+          deleteChannel(db, channelId)
+        }
+      }
+      return { handedOver, deleted }
+    })()
+
+    for (const { channelId, roomIds } of deleted) {
+      endVoiceCalls(app, roomIds)
+      hub.toUsers([id], { type: 'channel.deleted', data: { id: channelId } })
+    }
+    for (const { channelId, userId } of handedOver) announceMember(app, channelId, userId)
+    // Out of every channel the usual way: calls end for them and everyone is told.
+    for (const channelId of channelIdsOf(db, id)) removeFromChannel(app, channelId, id, true)
+    for (const hash of deleteOtherSessions(db, id)) hub.disconnectSession(hash)
+    deleteUser(db, id)
+    app.log.info({ by: me.id, userId: id }, 'account removed by an admin')
+    return { ok: true }
+  })
+}
