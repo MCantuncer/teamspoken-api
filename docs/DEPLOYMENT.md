@@ -91,27 +91,65 @@ calls in progress, so update when nobody is talking.
 
 ## Back up and restore
 
-All data is one SQLite database in the `teamspoken_api-data` volume. This takes
-a consistent copy while the server is running:
+Everything worth keeping is the SQLite database (in the `teamspoken_api-data`
+volume) and `deploy/.env` (the LiveKit keys). `deploy/backup/backup.sh` copies
+both every night at 04:00 Istanbul time, encrypts them with
+[age](https://github.com/FiloSottile/age), keeps 14 days on the server in
+`/var/backups/teamspoken` and, if set up, 60 days off-site. It also fails the
+run when the disk is more than 80% full.
+
+### Set it up once
+
+1. **Tools:** `sudo apt install age rclone`
+2. **Encryption key, made on your own computer, not the server:**
+   `age-keygen -o teamspoken-backup.key`. Put that file in your password
+   manager: without it no backup can be opened. It prints the public key
+   (`age1...`), which is all the server gets.
+3. **Off-site storage (optional, recommended):** a bucket at Cloudflare R2 (free
+   up to 10 GB) or any storage rclone supports. On the server,
+   `sudo rclone config` and add a remote, for example `r2` of type S3, provider
+   Cloudflare, with the bucket's access key.
+4. **Alert when a night is missed (optional, recommended):** a check at
+   [Healthchecks.io](https://healthchecks.io) with period 1 day, grace 1 hour.
+   Copy its ping URL.
+5. **Add to `deploy/.env`:**
+
+   ```sh
+   BACKUP_AGE_RECIPIENT=age1...                  # the public key from step 2
+   BACKUP_REMOTE=r2:teamspoken-backups           # remote:bucket from step 3
+   BACKUP_PING_URL=https://hc-ping.com/...       # from step 4
+   ```
+
+6. **Install the timer and run it once:**
+
+   ```sh
+   sudo ./backup/install.sh
+   sudo systemctl start teamspoken-backup
+   journalctl -u teamspoken-backup -n 30    # "Wrote ..." and "Disk in use: ..%"
+   ```
+
+### Restore
+
+On your own computer (or the new server), open a backup with the private key:
 
 ```sh
-cd /opt/teamspoken/teamspoken-api/deploy
-docker compose exec api node -e "new (require('better-sqlite3'))(process.env.DATABASE_PATH).backup('/app/data/backup.db').then(() => console.log('Backup written'))"
-docker compose cp api:/app/data/backup.db "./teamspoken-$(date +%F).db"
+age -d -i teamspoken-backup.key teamspoken-2026-12-31T0100Z.tar.gz.age | tar -xz
+# gives teamspoken.db and env
 ```
 
-Keep the copy somewhere else. To restore, stop the API, put the file back as
-the database and start again:
+On a new server, put `env` in place as `deploy/.env` before the first
+`./setup.sh`, so the same keys are used. Then stop the API, put the database
+back and start again:
 
 ```sh
 docker compose stop api
-docker compose run --rm --user root -v "$PWD/teamspoken-2026-12-31.db:/restore.db:ro" api \
+docker compose run --rm --user root -v "$PWD/teamspoken.db:/restore.db:ro" api \
   sh -c "cp /restore.db /app/data/teamspoken.db && rm -f /app/data/teamspoken.db-wal /app/data/teamspoken.db-shm && chown node:node /app/data/teamspoken.db"
 docker compose start api
 ```
 
-Also keep a copy of `deploy/.env`. The `teamspoken_caddy-data` volume holds the
-certificates; losing it only means new ones are issued.
+Practise this once before friends rely on it. The `teamspoken_caddy-data`
+volume holds the certificates; losing it only means new ones are issued.
 
 ## Logs
 
@@ -151,4 +189,5 @@ docker compose logs -f api        # or caddy, web, livekit
   (some offices, schools and mobile carriers). Calls currently need UDP or
   TCP 7881 to reach the server. This is the next addition, and it needs a third
   DNS name.
-- Monitoring and off-site backups on a schedule.
+- Uptime monitoring of the site itself (a free UptimeRobot check on
+  `https://<app domain>/api/health` and `https://<rtc domain>` covers it).

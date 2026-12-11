@@ -1,0 +1,13 @@
+# Installed by install.sh, which fills in the path.
+[Unit]
+Description=TeamSpoken nightly backup
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@DEPLOY_DIR@/backup/backup.sh
+# rclone reads its remote from root's config (rclone config).
+Environment=HOME=/root
+Nice=10
+IOSchedulingClass=idle
