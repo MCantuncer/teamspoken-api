@@ -170,3 +170,27 @@ test('files go with their room, and unsent ones are swept; no storage means no u
   assert.equal(refused.statusCode, 503)
   assert.equal(refused.json().error.code, 'files_off')
 })
+
+test('daily and per-person limits refuse an upload before it reaches storage', async (t) => {
+  const app = await setup(t, { FILES_DAILY_UPLOADS: 3, FILES_USER_MAX_MB: 1 })
+  const { owner, member } = await ownerAndMember(app)
+  const roomId = await loungeId(app, owner.session, app.channelId)
+  const stored = () => (app.files as ReturnType<typeof memoryStore>).keys().length
+
+  for (let i = 0; i < 3; i++) {
+    const up = await upload(app, member.session, roomId, WEBP, 'image/webp')
+    assert.equal(up.statusCode, 201, up.body)
+  }
+  const fourth = await upload(app, member.session, roomId, WEBP, 'image/webp')
+  assert.equal(fourth.statusCode, 429)
+  assert.equal(fourth.json().error.code, 'daily_limit')
+  assert.equal(stored(), 3)
+
+  // Someone else has their own day, and their own share of the space.
+  const big = Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBPVP8 '), Buffer.alloc(600 * 1024, 1)])
+  assert.equal((await upload(app, owner.session, roomId, big, 'image/webp')).statusCode, 201)
+  const over = await upload(app, owner.session, roomId, big, 'image/webp')
+  assert.equal(over.statusCode, 507)
+  assert.equal(over.json().error.code, 'user_storage_full')
+  assert.equal(stored(), 4)
+})

@@ -17,6 +17,9 @@ export const testConfig: Config = {
   FILES_S3_REGION: 'auto',
   FILES_STORE: 'memory',
   FILES_MAX_TOTAL_MB: 9000,
+  FILES_USER_MAX_MB: 500,
+  FILES_DAILY_UPLOADS: 100,
+  FILES_DAILY_MB: 100,
   LOG_LEVEL: 'silent',
 }
 
@@ -26,11 +29,14 @@ export type TestApp = FastifyInstance & { ownerCode: string; channelId: string; 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 /** A fresh app on an in-memory database, plus the bootstrap owner invite code. */
-export async function setup(t: { after: (fn: () => Promise<void>) => void }): Promise<TestApp> {
+export async function setup(
+  t: { after: (fn: () => Promise<void>) => void },
+  config: Partial<typeof testConfig> = {},
+): Promise<TestApp> {
   const db = openDatabase(':memory:')
   const outbox: Email[] = []
   const mailer = { send: async (email: Email) => void outbox.push(email) }
-  const app = await buildApp({ config: testConfig, db, logger: false, mailer })
+  const app = await buildApp({ config: { ...testConfig, ...config }, db, logger: false, mailer })
   t.after(() => app.close())
   const row = db
     .prepare<[], { code: string; channel_id: string }>(
