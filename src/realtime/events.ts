@@ -24,6 +24,8 @@ export type ServerEvent =
   | { type: 'message.created'; data: Message }
   | { type: 'message.updated'; data: Message }
   | { type: 'message.deleted'; data: { id: string; roomId: string } }
+  /** Someone is writing in a room. Not sent to them. It lapses on its own after a few seconds. */
+  | { type: 'typing.started'; data: { roomId: string; userId: string } }
   | { type: 'voice.joined'; data: { channelId: string; roomId: string; userId: string } }
   | { type: 'voice.left'; data: { channelId: string; roomId: string; userId: string } }
   | { type: 'user.updated'; data: User }

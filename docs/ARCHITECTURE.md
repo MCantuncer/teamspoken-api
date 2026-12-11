@@ -111,6 +111,7 @@ they did not exist.
 | `DELETE /api/rooms/:id` | admin | deletes the room and its messages, ends its call |
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | member | newest first, cursor paging |
 | `POST /api/rooms/:id/messages` | member | `{ body }` (1 to 4000 chars); admin when the room's chat is off |
+| `POST /api/rooms/:id/typing` | member | 204; tells the channel's other members (`typing.started`); same chat rules as posting; 20 per 10 s |
 | `POST /api/rooms/:id/voice-token` | member | `{ token, url }` LiveKit JWT for that room, 6 h TTL; 403 `voice_disabled` in a chat-only room |
 | `POST /api/livekit/webhook` | LiveKit signature | participant joined/left → updates voice presence |
 | `GET /api/ws` (WebSocket) | user cookie | server → client events below |
@@ -122,6 +123,7 @@ current members, looked up when the event is sent:
 - `member.joined`, `member.updated`, `member.left`
 - `room.created`, `room.updated`, `room.deleted`
 - `message.created`, `message.updated`, `message.deleted`
+- `typing.started` (`{ roomId, userId }`, not to the one typing; clients let it lapse after about 6 s)
 - `voice.joined`, `voice.left` (`{ channelId, roomId, userId }`)
 - `dock.updated` (to the user's own sockets)
 - `user.updated`, `presence.online`, `presence.offline` (to the user and

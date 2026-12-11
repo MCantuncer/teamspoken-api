@@ -111,6 +111,25 @@ export async function roomRoutes(app: FastifyInstance) {
     },
   )
 
+  // "Is typing…": the client sends this every few seconds while its composer has text. Nothing is
+  // stored; everyone else in the channel is told, and their clients forget it after a few seconds.
+  app.post(
+    '/rooms/:id/typing',
+    { config: { rateLimit: { max: 20, timeWindow: '10 seconds' } } },
+    async (request, reply) => {
+      const user = currentUser(request)
+      const { room, role } = roomAccess(request, roomId(request.params))
+      if (!room.chatEnabled && !atLeast(role, 'admin')) {
+        throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
+      }
+      hub.toChannelExcept(room.channelId, user.id, {
+        type: 'typing.started',
+        data: { roomId: room.id, userId: user.id },
+      })
+      return reply.code(204).send()
+    },
+  )
+
   app.post('/rooms/:id/voice-token', async (request) => {
     const user = currentUser(request)
     const { room } = roomAccess(request, roomId(request.params))

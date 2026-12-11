@@ -52,6 +52,14 @@ export class Hub {
     this.toUsers(memberIds(this.#db, channelId), event)
   }
 
+  /** Sends to the channel's current members but one (the person the event is about). */
+  toChannelExcept(channelId: string, userId: string, event: ServerEvent) {
+    this.toUsers(
+      memberIds(this.#db, channelId).filter((id) => id !== userId),
+      event,
+    )
+  }
+
   /** Sends to the user and everyone who shares a channel with them. */
   toContacts(userId: string, event: ServerEvent) {
     this.toUsers(contactIds(this.#db, userId), event)
