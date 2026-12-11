@@ -7,7 +7,8 @@
  */
 import { loadConfig } from '../config.ts'
 import { openDatabase } from '../db/database.ts'
-import { findUserByEmailOrNickname, isSiteAdmin, listNicknames, setSiteAdmin } from '../db/users.ts'
+import { isSiteAdmin, setSiteAdmin } from '../db/users.ts'
+import { findPerson } from './findPerson.ts'
 
 function fail(message: string): never {
   console.error(message)
@@ -24,11 +25,8 @@ try {
 const who = process.argv.slice(2).join(' ').trim()
 const db = openDatabase(config.DATABASE_PATH)
 try {
-  const people = listNicknames(db)
-  const known = people.length ? `People here: ${people.join(', ')}` : 'Nobody has signed up yet.'
-  if (!who) fail(`Usage: pnpm make-admin <email or nickname>\n${known}`)
-  const user = findUserByEmailOrNickname(db, who)
-  if (!user) fail(`Nobody here has the email or nickname "${who}".\n${known}`)
+  const { user, problem } = findPerson(db, who, 'pnpm make-admin <email or nickname>')
+  if (!user) fail(problem)
   if (isSiteAdmin(db, user.id)) {
     console.log(`${user.nickname} is an admin already.`)
   } else {

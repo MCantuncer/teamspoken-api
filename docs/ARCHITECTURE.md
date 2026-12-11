@@ -202,8 +202,7 @@ These fill in details the table above leaves open.
   - `GET /api/health` → `{ ok: true }`.
   - `GET /api/invites/:code` → `{ valid: true, channel: { name, initials, color } }`
     or `{ valid: false, channel: null }` (expired, used up, revoked or unknown).
-  - `POST /api/auth/sign-up` → `201 { user }`; `409 nickname_taken` /
-    `email_taken`; at most 5 per address an hour, and `SIGN_UPS_PER_DAY`
+  - `POST /api/auth/sign-up` → `201 { user }`; `409 email_taken`; at most 5 per address an hour, and `SIGN_UPS_PER_DAY`
     new accounts (invites included) in any 24 hours, past which
     `429 sign_ups_full`; `SIGN_UPS_PER_DAY=0` closes it (`403 sign_up_closed`).
   - `POST /api/auth/join` → `201 { user, channel: MyChannel }`.
@@ -235,7 +234,7 @@ These fill in details the table above leaves open.
     unknown, expired or already used (one answer for all three).
   - `POST /api/auth/logout` → `{ ok: true }`.
   - `PATCH /api/me` → `{ user }`; nickname 2 to 32 characters, trimmed,
-    unique ignoring case; `color` any `#rrggbb`.
+    not unique (two people may share one); `color` any `#rrggbb`.
   - `PUT /api/me/channels/order` → `{ channels: [MyChannel] }`; `channelIds`
     must list each of my channels exactly once (`400 validation_error`
     otherwise). Channels I join or create later go to the end.
@@ -277,7 +276,7 @@ These fill in details the table above leaves open.
   (400), `invalid_json` (400), `unauthorized` (401), `invalid_signature`
   (401), `forbidden` (403), `chat_disabled` (403), `forbidden_origin` (403),
   `not_found` (404), `invalid_credentials` (400), `wrong_password` (400),
-  `no_email` (400), `account_locked` (429), `nickname_taken` (409),
+  `no_email` (400), `account_locked` (429),
   `email_taken` (409), `owner_cannot_leave` (409),
   `unsupported_media_type` (415), `rate_limited` (429), `internal_error` (500).
 - Every `POST`, `PUT`, `PATCH` and `DELETE` must send `Content-Type:
@@ -396,7 +395,7 @@ web traffic out.
   browser left signed in cannot redirect resets.
 - The last way back in, for an account from before emails or while email is
   not set up, is a one-time sign-in link that only someone with the server's
-  shell can make (`pnpm sign-in-link <nickname>`): 256-bit, stored as a hash,
+  shell can make (`pnpm sign-in-link <nickname or email>`): 256-bit, stored as a hash,
   valid once and for 15 minutes.
 - An email address is the only personal data collected; no phone numbers or IDs.
 - Optional later: LiveKit end-to-end encryption with a shared group key.

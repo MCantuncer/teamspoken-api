@@ -78,13 +78,13 @@ test('a signed-up account joins channels with invites, and creates one once its 
   assert.equal(created.statusCode, 201)
 })
 
-test('sign-up checks the fields and refuses a taken nickname or email', async (t) => {
+test('sign-up checks the fields and refuses a taken email; nicknames can be shared', async (t) => {
   const app = await setup(t)
   await signUp(app, { nickname: 'Dana', email: 'dana@example.com' })
 
-  const nick = await signUp(app, { nickname: 'DANA' })
-  assert.equal(nick.statusCode, 409)
-  assert.equal(nick.json().error.code, 'nickname_taken')
+  const twin = await signUp(app, { nickname: 'Dana' })
+  assert.equal(twin.statusCode, 201)
+  assert.equal(twin.json().user.nickname, 'Dana')
   const email = await signUp(app, { nickname: 'Other', email: 'Dana@Example.com' })
   assert.equal(email.statusCode, 409)
   assert.equal(email.json().error.code, 'email_taken')
@@ -98,7 +98,7 @@ test('sign-up checks the fields and refuses a taken nickname or email', async (t
     assert.equal(res.statusCode, 400, JSON.stringify(body))
   }
   const users = app.db.prepare<[], { n: number }>('SELECT count(*) AS n FROM users').get()
-  assert.equal(users?.n, 1)
+  assert.equal(users?.n, 2)
 })
 
 test('sign-up allows 5 an hour from one address', async (t) => {

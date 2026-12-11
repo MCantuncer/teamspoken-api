@@ -8,7 +8,7 @@ import { buildApp } from '../src/app.ts'
 import { hashToken } from '../src/auth/session.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { createSignInLink } from '../src/db/signInLinks.ts'
-import { call, join, sessionCookie, setup, testConfig } from './helpers.ts'
+import { call, invite, join, sessionCookie, setup, testConfig } from './helpers.ts'
 
 const signIn = (app: Awaited<ReturnType<typeof setup>>, token: unknown) =>
   app.inject({ method: 'POST', url: '/api/auth/sign-in', payload: { token } })
@@ -131,7 +131,7 @@ test('pnpm sign-in-link prints a link that signs the person in', async (t) => {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
 
-  // The nickname is matched the way uniqueness is: case does not matter.
+  // Case does not matter.
   const out = cli('alice')
   assert.match(out, /Sign-in link for Alice \(one use, valid for 15 minutes\)/)
   const url = out.match(/https:\/\/talk\.example\.com\/sign-in\/(\S+)/)
@@ -149,9 +149,27 @@ test('pnpm sign-in-link prints a link that signs the person in', async (t) => {
       () => cli(...args),
       (error: { status: number; stderr: string }) => {
         assert.equal(error.status, 1)
-        assert.match(error.stderr, /People here: Alice/)
+        assert.match(error.stderr, /People here: Alice \(friend\d+@example\.com\)/)
         return true
       },
     )
   }
+
+  // Two people called Alice: the nickname is not enough, the email is.
+  const other = await join(
+    app,
+    await invite(app, alice.session, alice.channel.id),
+    'ALICE',
+    'alice.two@example.com',
+  )
+  assert.throws(
+    () => cli('Alice'),
+    (error: { status: number; stderr: string }) => {
+      assert.match(error.stderr, /2 people are called "Alice"\. Run it again with their email/)
+      assert.match(error.stderr, /ALICE: alice\.two@example\.com/)
+      return true
+    },
+  )
+  assert.match(cli('Alice.Two@example.com'), /Sign-in link for ALICE/)
+  assert.ok(other.user.id)
 })

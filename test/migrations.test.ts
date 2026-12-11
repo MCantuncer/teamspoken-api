@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -40,6 +40,7 @@ test('002 turns the friend group into one channel and keeps everything', async (
     '006_email_logins.sql',
     '007_upload_quota.sql',
     '008_roles_and_moderation.sql',
+    '009_shared_nicknames.sql',
   ])
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1, 'foreign keys back on')
   assert.deepEqual(db.pragma('foreign_key_check'), [])
@@ -152,4 +153,38 @@ test('006 keeps existing accounts, with no password until they set one', async (
     },
     { nickname: 'Alice', password_hash: null, failed_logins: 0, locked_until: null },
   )
+})
+
+test('009 lets two people share a nickname and keeps every account and its links', async (t) => {
+  const db = databaseAt001(t)
+  const upTo008 = mkdtempSync(join(tmpdir(), 'teamspoken-migrations-'))
+  t.after(() => rmSync(upTo008, { recursive: true, force: true }))
+  for (const file of readdirSync(MIGRATIONS).filter((name) => name < '009')) {
+    copyFileSync(join(MIGRATIONS, file), join(upTo008, file))
+  }
+  migrate(db, upTo008)
+  db.exec(`
+    INSERT INTO users (id, nickname, nickname_key, color, created_at, email, email_key, password_hash, site_admin)
+      VALUES ('u1', 'Alice', 'alice', '#111111', 1000, 'a@example.com', 'a@example.com', 'hash', 1);
+    INSERT INTO sessions VALUES ('s1', 'u1', 1000, 9999999999999);
+  `)
+  migrate(db, MIGRATIONS)
+  assert.deepEqual(db.pragma('foreign_key_check'), [])
+  assert.deepEqual(
+    db.prepare('SELECT id, nickname, email, password_hash, site_admin FROM users').all(),
+    [{ id: 'u1', nickname: 'Alice', email: 'a@example.com', password_hash: 'hash', site_admin: 1 }],
+  )
+  db.exec(
+    "INSERT INTO users (id, nickname, nickname_key, color, created_at) VALUES ('u2', 'ALICE', 'alice', '#222222', 2000)",
+  )
+  assert.throws(
+    () =>
+      db.exec(
+        "INSERT INTO users (id, nickname, nickname_key, color, created_at, email_key) VALUES ('u3', 'C', 'c', '#333333', 3000, 'a@example.com')",
+      ),
+    /UNIQUE/,
+  )
+  // Deleting an account still takes its sessions with it.
+  db.exec("DELETE FROM users WHERE id = 'u1'")
+  assert.equal(db.prepare('SELECT count(*) FROM sessions').pluck().get(), 0)
 })

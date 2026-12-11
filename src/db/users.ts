@@ -22,7 +22,7 @@ export const toUser = (row: UserRow): User => ({
   createdAt: toIso(row.created_at),
 })
 
-/** Key used for case-insensitive nickname uniqueness. */
+/** Key for finding people by nickname, ignoring case and width (nicknames are not unique). */
 export const nicknameKey = (nickname: string) => nickname.normalize('NFKC').toLowerCase()
 
 export function getUser(db: Db, id: string): User | undefined {
@@ -30,20 +30,33 @@ export function getUser(db: Db, id: string): User | undefined {
   return row && toUser(row)
 }
 
-/** The user with this nickname, compared the way uniqueness is (case and width do not matter). */
-export function findUserByNickname(db: Db, nickname: string): User | undefined {
-  const row = db
-    .prepare<[string], UserRow>('SELECT * FROM users WHERE nickname_key = ?')
-    .get(nicknameKey(nickname.trim()))
-  return row && toUser(row)
+/**
+ * The account with this email or, failing that, everyone with this nickname (case and width do
+ * not matter), oldest first. Nicknames are not unique, so one can name several people.
+ */
+export function findUsersByName(db: Db, name: string): (User & { email: string | null })[] {
+  type Row = UserRow & { email: string | null }
+  const byEmail = db
+    .prepare<[string], Row>('SELECT * FROM users WHERE email_key = ?')
+    .all(emailKey(name))
+  const rows = byEmail.length
+    ? byEmail
+    : db
+        .prepare<[string], Row>(
+          'SELECT * FROM users WHERE nickname_key = ? ORDER BY created_at, id',
+        )
+        .all(nicknameKey(name.trim()))
+  return rows.map((row) => ({ ...toUser(row), email: row.email }))
 }
 
-/** Everyone's nickname, oldest account first. */
-export function listNicknames(db: Db): string[] {
+/** Everyone, as `nickname (email)`, oldest account first. */
+export function listPeople(db: Db): string[] {
   return db
-    .prepare<[], { nickname: string }>('SELECT nickname FROM users ORDER BY created_at, id')
+    .prepare<[], { nickname: string; email: string | null }>(
+      'SELECT nickname, email FROM users ORDER BY created_at, id',
+    )
     .all()
-    .map((row) => row.nickname)
+    .map((row) => (row.email ? `${row.nickname} (${row.email})` : row.nickname))
 }
 
 export function countUsers(db: Db): number {
@@ -57,13 +70,6 @@ export function countUsersSince(db: Db, since: number): number {
       .prepare<[number], { n: number }>('SELECT count(*) AS n FROM users WHERE created_at >= ?')
       .get(since)?.n ?? 0
   )
-}
-
-export function isNicknameTaken(db: Db, nickname: string, exceptUserId?: string): boolean {
-  const row = db
-    .prepare<[string], { id: string }>('SELECT id FROM users WHERE nickname_key = ?')
-    .get(nicknameKey(nickname))
-  return row !== undefined && row.id !== exceptUserId
 }
 
 export function createUser(db: Db, input: { nickname: string; color: string }): User {
@@ -271,14 +277,6 @@ export function listAdminUsers(db: Db): AdminUser[] {
 export function getAdminUser(db: Db, userId: string): AdminUser | undefined {
   const row = db.prepare<[string], AdminUserRow>(`${ADMIN_USER_SELECT} WHERE u.id = ?`).get(userId)
   return row && toAdminUser(row)
-}
-
-/** The account with this email or, failing that, this nickname. */
-export function findUserByEmailOrNickname(db: Db, value: string): User | undefined {
-  const row = db
-    .prepare<[string], UserRow>('SELECT * FROM users WHERE email_key = ?')
-    .get(emailKey(value))
-  return row ? toUser(row) : findUserByNickname(db, value)
 }
 
 /** Deletes the account; its sessions, links, memberships and messages go with it (cascade). */
