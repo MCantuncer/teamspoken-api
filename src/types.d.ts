@@ -2,6 +2,7 @@ import type { Config } from './config.ts'
 import type { Db } from './db/database.ts'
 import type { User } from './db/users.ts'
 import type { Mailer } from './email/mailer.ts'
+import type { FileStore } from './files/store.ts'
 import type { VoicePresence } from './livekit/presence.ts'
 import type { Hub } from './realtime/hub.ts'
 
@@ -12,6 +13,8 @@ declare module 'fastify' {
     hub: Hub
     voice: VoicePresence
     mailer: Mailer
+    /** Object storage for images and voice messages; null when it is not set up. */
+    files: FileStore | null
   }
   interface FastifyRequest {
     /** Set by the requireUser guard. */

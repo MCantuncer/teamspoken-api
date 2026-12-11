@@ -171,7 +171,7 @@ before (below).
 
 ## Back up and restore
 
-Everything worth keeping is the SQLite database (in the `teamspoken_api-data`
+Everything worth keeping on the server is the SQLite database (in the `teamspoken_api-data`
 volume) and `deploy/.env` (the LiveKit keys). `deploy/backup/backup.sh` copies
 both every night at 04:00 Istanbul time, encrypts them with
 [age](https://github.com/FiloSottile/age), keeps 14 days on the server in
@@ -230,6 +230,33 @@ docker compose start api
 
 Practise this once before friends rely on it. The `teamspoken_caddy-data`
 volume holds the certificates; losing it only means new ones are issued.
+
+## Images and voice messages
+
+Chat images and voice messages are kept in a Cloudflare R2 bucket, not on the
+server. Until it is set up, the attach and record buttons stay hidden.
+
+1. In the Cloudflare dashboard, open **R2 Object Storage** and create a bucket
+   (for example `speik-files`, location automatic). Keep public access off: the
+   API serves every file itself, only to members of its room.
+2. Under **R2 Object Storage > API > Manage API tokens**, create an account API
+   token with **Object Read & Write**, limited to that bucket. Copy the access
+   key ID, the secret access key and the S3 endpoint
+   (`https://<account id>.r2.cloudflarestorage.com`).
+3. Add them to `deploy/.env`:
+
+   ```sh
+   FILES_S3_ENDPOINT=https://<account id>.r2.cloudflarestorage.com
+   FILES_S3_BUCKET=speik-files
+   FILES_S3_ACCESS_KEY_ID=...
+   FILES_S3_SECRET_ACCESS_KEY=...
+   ```
+
+4. `docker compose up -d api` to restart the API with them.
+
+Uploads stop once stored files reach `FILES_MAX_TOTAL_MB` (9000 by default,
+under R2's free 10 GB). The nightly backup covers the database, not the bucket:
+R2 keeps the files itself.
 
 ## Logs
 

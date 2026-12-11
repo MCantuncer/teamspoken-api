@@ -4,6 +4,10 @@ const booleanString = z
   .enum(['true', 'false', '1', '0'])
   .transform((value) => value === 'true' || value === '1')
 
+/** Compose passes unset variables as empty strings; treat those as unset. */
+const blankAsUnset = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === '' ? undefined : value), schema.optional())
+
 const configSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   HOST: z.string().min(1).default('0.0.0.0'),
@@ -21,6 +25,16 @@ const configSchema = z.object({
   RESEND_API_KEY: z.preprocess((value) => value || undefined, z.string().min(1).optional()),
   /** Sender, like `Speik <no-reply@speik.app>`; defaults to no-reply@ the PUBLIC_URL host. */
   EMAIL_FROM: z.preprocess((value) => value || undefined, z.string().min(3).optional()),
+  // Images and voice messages (Cloudflare R2, or any S3 API). Without all four, files are off.
+  FILES_S3_ENDPOINT: blankAsUnset(z.url()),
+  FILES_S3_BUCKET: blankAsUnset(z.string().min(1)),
+  FILES_S3_ACCESS_KEY_ID: blankAsUnset(z.string().min(1)),
+  FILES_S3_SECRET_ACCESS_KEY: blankAsUnset(z.string().min(1)),
+  FILES_S3_REGION: z.string().min(1).default('auto'),
+  /** `memory`: keep files in the API's memory, for a local run with no R2 (lost on restart). */
+  FILES_STORE: z.enum(['s3', 'memory']).default('s3'),
+  /** New uploads stop once stored files reach this many MB (R2's free tier is 10 GB). */
+  FILES_MAX_TOTAL_MB: z.coerce.number().int().min(1).default(9000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 })
 
