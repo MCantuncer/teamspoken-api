@@ -9,6 +9,9 @@ browser ── https://app.example.com ──> Caddy ──> web  (static app)
                                          ├─ /api ─> api  (accounts, chat, live events)
         ── wss://rtc.example.com ─────> Caddy ──> LiveKit signalling
         ── WebRTC media (UDP, or TCP 7881) ─────> LiveKit, directly
+        ── TURN, when a network blocks those:
+             turn.example.com, TLS on TCP 443 ─> Caddy ──> LiveKit TURN
+             UDP 443 ──────────────────────────────────> LiveKit TURN
 ```
 
 Files: [`deploy/docker-compose.yml`](../deploy/docker-compose.yml),
@@ -21,9 +24,10 @@ The web app's image is built from the `Dockerfile` in `teamspoken-web`.
   are plenty for ten people. Pick a location close to the group.
 - **Docker** with the Compose plugin:
   [docs.docker.com/engine/install/ubuntu](https://docs.docker.com/engine/install/ubuntu/).
-- **Two DNS names** pointing at the server (two `A` records, same address), for
-  example `app.example.com` and `rtc.example.com`. Do not put a proxy or CDN in
-  front of them: media must reach the server directly.
+- **Three DNS names** pointing at the server (three `A` records, same address),
+  for example `app.example.com`, `rtc.example.com` and `turn.example.com`. Do
+  not put a proxy or CDN in front of them (at Cloudflare: "DNS only"): media
+  must reach the server directly.
 
 ## 2. Open the firewall
 
@@ -31,8 +35,8 @@ The web app's image is built from the `Dockerfile` in `teamspoken-web`.
 | --------------- | -------- | ---------------------------------------------------- |
 | 22              | TCP      | SSH                                                  |
 | 80              | TCP      | Certificate issuance and the redirect to HTTPS       |
-| 443             | TCP      | The app, the API and LiveKit signalling              |
-| 443             | UDP      | HTTP/3 (optional, faster page loads)                 |
+| 443             | TCP      | The app, the API, LiveKit signalling, TURN over TLS  |
+| 443             | UDP      | TURN over UDP                                        |
 | 7881            | TCP      | Calls when a network blocks UDP                      |
 | 50000 to 60000  | UDP      | Calls (audio, video, screen share)                   |
 
@@ -60,7 +64,7 @@ sudo mkdir -p /opt/teamspoken && sudo chown "$USER" /opt/teamspoken && cd /opt/t
 git clone https://github.com/MCantuncer/teamspoken-api.git
 git clone https://github.com/MCantuncer/teamspoken-web.git
 cd teamspoken-api/deploy
-./setup.sh app.example.com rtc.example.com
+./setup.sh app.example.com rtc.example.com turn.example.com
 ```
 
 `setup.sh` writes `deploy/.env` with freshly generated LiveKit keys, builds the
@@ -128,7 +132,7 @@ docker compose logs -f api        # or caddy, web, livekit
 
 ## Troubleshooting
 
-- **The page does not load or shows a certificate error.** Check that both names
+- **The page does not load or shows a certificate error.** Check that all three names
   resolve to the server (`getent hosts app.example.com`) and that ports 80 and
   443 are open. `docker compose logs caddy` shows "certificate obtained
   successfully" for each name once it works.
@@ -137,6 +141,12 @@ docker compose logs -f api        # or caddy, web, livekit
   in a browser. If it does and joining still fails, compare `LIVEKIT_API_KEY` in
   `deploy/.env` with what the `livekit` container started with (recreate it with
   `docker compose up -d --force-recreate livekit`).
+- **One person can't join from a strict network (office, school, some mobile
+  carriers).** That network blocks UDP and port 7881, so the call needs TURN
+  on 443. `docker compose logs livekit | grep -i turn` should show TURN
+  starting on UDP 443 and TCP 5349, and `docker compose logs caddy` a
+  certificate for the TURN name. Port 5349 must stay closed in the firewall:
+  only Caddy uses it, from the server itself.
 - **Joined, but nobody hears anything.** Media is blocked: open UDP 50000 to
   60000 and TCP 7881 in every firewall in front of the server. The line
   "starting LiveKit server" in LiveKit's log shows the address it offers to
@@ -153,8 +163,4 @@ docker compose logs -f api        # or caddy, web, livekit
 
 ## Not included yet
 
-- **TURN over TLS on port 443**, for networks that only allow web traffic
-  (some offices, schools and mobile carriers). Calls currently need UDP or
-  TCP 7881 to reach the server. This is the next addition, and it needs a third
-  DNS name.
 - Monitoring and off-site backups on a schedule.

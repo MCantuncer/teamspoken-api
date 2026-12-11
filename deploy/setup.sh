@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # First-time setup on the server, and safe to run again after an update.
 #
-#   ./setup.sh app.example.com rtc.example.com
+#   ./setup.sh app.example.com rtc.example.com turn.example.com
 #
 # Writes deploy/.env with fresh LiveKit keys (an existing .env is kept as it
 # is), builds the images, starts everything and prints the first invite link.
@@ -26,13 +26,14 @@ random_hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
 
 write_env() {
-  local app_domain="$1" rtc_domain="$2"
+  local app_domain="$1" rtc_domain="$2" turn_domain="$3"
   (
     umask 077
     {
       say "# Written by setup.sh. Keep this file private: it holds the LiveKit secret."
       say "APP_DOMAIN=${app_domain}"
       say "RTC_DOMAIN=${rtc_domain}"
+      say "TURN_DOMAIN=${turn_domain}"
       say "LIVEKIT_API_KEY=API$(random_hex 7)"
       say "LIVEKIT_API_SECRET=$(random_hex 32)"
       if [[ -n "${WEB_DIR:-}" ]]; then say "WEB_DIR=${WEB_DIR}"; fi
@@ -65,19 +66,24 @@ if [[ -f .env ]]; then
   say "Using the existing deploy/.env (delete it to start over with new keys)."
   [[ $# -eq 0 ]] || say "The domains given on the command line are ignored: .env already has them."
 else
-  [[ $# -eq 2 ]] || fail "usage: ./setup.sh <app-domain> <rtc-domain>   e.g. ./setup.sh app.example.com rtc.example.com"
-  valid_domain "$1" || fail "'$1' is not a domain name (lowercase, no https://, no path)."
-  valid_domain "$2" || fail "'$2' is not a domain name (lowercase, no wss://, no path)."
-  [[ "$1" != "$2" ]] || fail "The two domains must be different names."
-  write_env "$1" "$2"
+  [[ $# -eq 3 ]] ||
+    fail "usage: ./setup.sh <app-domain> <rtc-domain> <turn-domain>   e.g. ./setup.sh app.example.com rtc.example.com turn.example.com"
+  for domain in "$@"; do
+    valid_domain "$domain" || fail "'$domain' is not a domain name (lowercase, no https://, no path)."
+  done
+  [[ "$1" != "$2" && "$1" != "$3" && "$2" != "$3" ]] || fail "The three domains must be different names."
+  write_env "$1" "$2" "$3"
   say "Wrote deploy/.env with new LiveKit keys."
 fi
 
 app_domain="$(env_value APP_DOMAIN)"
 rtc_domain="$(env_value RTC_DOMAIN)"
+turn_domain="$(env_value TURN_DOMAIN)"
 web_dir="$(env_value WEB_DIR)"
 web_dir="${web_dir:-../../teamspoken-web}"
 [[ -n "$app_domain" && -n "$rtc_domain" ]] || fail "deploy/.env has no APP_DOMAIN or RTC_DOMAIN. Delete it and run setup again."
+[[ -n "$turn_domain" ]] ||
+  fail "deploy/.env has no TURN_DOMAIN. Add a line such as TURN_DOMAIN=turn.example.com (a third DNS name for this server) and run setup again."
 
 command -v docker >/dev/null || fail "Docker is not installed. See https://docs.docker.com/engine/install/"
 docker compose version >/dev/null 2>&1 || fail "The Docker Compose plugin is missing. See https://docs.docker.com/compose/install/linux/"
@@ -86,6 +92,7 @@ docker compose version >/dev/null 2>&1 || fail "The Docker Compose plugin is mis
 
 check_dns "$app_domain"
 check_dns "$rtc_domain"
+check_dns "$turn_domain"
 
 say "Building and starting (the first build takes a few minutes)..."
 docker compose up -d --build --remove-orphans

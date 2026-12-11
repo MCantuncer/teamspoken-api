@@ -15,14 +15,17 @@ x-logging: &logging
 
 services:
   # TLS (certificates are issued and renewed automatically) and routing:
-  # APP_DOMAIN -> web and /api, RTC_DOMAIN -> LiveKit signalling.
+  # APP_DOMAIN -> web and /api, RTC_DOMAIN -> LiveKit signalling,
+  # TURN_DOMAIN -> LiveKit's TURN (TLS is taken off here).
   caddy:
-    image: caddy:2.11-alpine
+    # Caddy plus the layer4 module, for TURN over TLS on port 443.
+    build: ./caddy
     network_mode: host
     restart: unless-stopped
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN in deploy/.env (run ./setup.sh)}
       RTC_DOMAIN: ${RTC_DOMAIN:?Set RTC_DOMAIN in deploy/.env (run ./setup.sh)}
+      TURN_DOMAIN: ${TURN_DOMAIN:?Set TURN_DOMAIN in deploy/.env (see docs/DEPLOYMENT.md)}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       # Certificates and keys live here: keep this volume.
@@ -62,7 +65,7 @@ services:
     logging: *logging
 
   livekit:
-    image: livekit/livekit-server:v1.13
+    image: livekit/livekit-server:v1.14
     network_mode: host
     restart: unless-stopped
     # Signalling stays on localhost, behind Caddy. Media ports are opened in the firewall.
@@ -77,6 +80,20 @@ services:
           tcp_port: 7881
           # Finds the server's public address and offers it to browsers.
           use_external_ip: true
+        # TURN: a relay for networks that block the ports above. Browsers fall
+        # back to it on their own, in this order: TURN over UDP 443, then over
+        # TLS on 443, which gets through nearly every firewall.
+        turn:
+          enabled: true
+          domain: "${TURN_DOMAIN}"
+          udp_port: 443
+          # Caddy owns TCP 443 and passes TURN_DOMAIN connections here with TLS
+          # already taken off. Browsers are told turns:TURN_DOMAIN:443. Keep 5349
+          # closed in the firewall: it is plain TURN, only for Caddy.
+          tls_port: 5349
+          external_tls: true
+          # Relays to the server itself or private networks are refused by
+          # default (LiveKit 1.14), so TURN cannot be used to reach them.
         keys:
           "${LIVEKIT_API_KEY}": "${LIVEKIT_API_SECRET}"
         webhook:
