@@ -5,6 +5,10 @@
 #   ./update.sh <api-ref> <web-ref> both repos to these commits or tags (a rollback)
 #   ./update.sh --force ...         go on even when people are in voice
 #
+# Run it with sudo once backups are set up (the backup writes as root). Git
+# still runs as the owner of each repo, so the checkouts stay yours.
+# Exit code 75 means "not now": people are in voice and nobody can be asked.
+#
 # In order: refuses (or asks) while anyone is in voice, takes a backup when
 # backups are set up, moves both repos, then runs setup.sh, which rebuilds only
 # what changed and waits for the API to answer. Prints how to go back.
@@ -31,6 +35,20 @@ web_ref="${2:-}"
 
 [[ -f .env ]] || fail "deploy/.env not found. This server was never set up: run ./setup.sh first."
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
+
+# Git as the owner of the repo, also under sudo, so no root-owned files end up in .git.
+repo_git() {
+  local dir="$1"
+  shift
+  if [[ $EUID -eq 0 && "$(stat -c %u "$dir")" != "0" ]]; then
+    local owner
+    owner="$(stat -c %U "$dir")"
+    HOME="$(getent passwd "$owner" | cut -d: -f6)" runuser -u "$owner" -- git -C "$dir" "$@"
+  else
+    git -C "$dir" "$@"
+  fi
+}
+
 api_dir="$(cd .. && pwd)"
 web_dir="$(env_value WEB_DIR)"
 web_dir="$(cd "${web_dir:-../../teamspoken-web}" && pwd)" || fail "The web repository was not found."
@@ -52,7 +70,8 @@ if [[ "$in_voice" != "0" && -z "$force" ]]; then
     read -r -p "Update anyway? [y/N] " answer
     [[ "$answer" == [yY]* ]] || fail "Stopped. Nothing was changed."
   else
-    fail "Stopped. Nothing was changed. Run again later, or with --force."
+    printf 'Stopped. Nothing was changed. Run again later, or with --force.\n' >&2
+    exit 75
   fi
 fi
 
@@ -66,24 +85,24 @@ else
 fi
 
 # 3. Move both repos.
-old_api="$(git -C "$api_dir" rev-parse --short HEAD)"
-old_web="$(git -C "$web_dir" rev-parse --short HEAD)"
+old_api="$(repo_git "$api_dir" rev-parse --short HEAD)"
+old_web="$(repo_git "$web_dir" rev-parse --short HEAD)"
 move() {
   local dir="$1" ref="$2"
-  [[ -z "$(git -C "$dir" status --porcelain --untracked-files=no)" ]] ||
+  [[ -z "$(repo_git "$dir" status --porcelain --untracked-files=no)" ]] ||
     fail "$dir has local changes. Commit or discard them first (git -C $dir status)."
-  git -C "$dir" fetch -q origin
+  repo_git "$dir" fetch -q origin
   if [[ -n "$ref" ]]; then
-    git -C "$dir" checkout -q --detach "$ref" || fail "$ref was not found in $dir."
+    repo_git "$dir" checkout -q --detach "$ref" || fail "$ref was not found in $dir."
   else
-    git -C "$dir" checkout -q main
-    git -C "$dir" merge -q --ff-only origin/main || fail "$dir could not fast-forward to origin/main."
+    repo_git "$dir" checkout -q main
+    repo_git "$dir" merge -q --ff-only origin/main || fail "$dir could not fast-forward to origin/main."
   fi
 }
 move "$api_dir" "$api_ref"
 move "$web_dir" "$web_ref"
-new_api="$(git -C "$api_dir" rev-parse --short HEAD)"
-new_web="$(git -C "$web_dir" rev-parse --short HEAD)"
+new_api="$(repo_git "$api_dir" rev-parse --short HEAD)"
+new_web="$(repo_git "$web_dir" rev-parse --short HEAD)"
 
 if [[ "$old_api" == "$new_api" && "$old_web" == "$new_web" ]]; then
   say "Already up to date (api ${new_api}, web ${new_web})."
@@ -96,4 +115,4 @@ say "Updating api ${old_api} -> ${new_api}, web ${old_web} -> ${new_web}..."
 
 say ""
 say "Updated: api ${new_api}, web ${new_web}."
-say "To go back: ./update.sh ${old_api} ${old_web}"
+say "To go back: sudo ./update.sh ${old_api} ${old_web}"

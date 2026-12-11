@@ -128,7 +128,8 @@ the web app and LiveKit. Guide: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ```sh
 cd deploy && ./setup.sh app.example.com rtc.example.com turn.example.com
-./update.sh                 # later releases: backup, pull, rebuild, health check
+sudo ./autoupdate/install.sh  # later releases go live by themselves when nobody is in voice
+sudo ./update.sh              # or by hand: backup, pull, rebuild, health check
 ```
 
 `Dockerfile` builds the API image on its own (Node 24, production dependencies

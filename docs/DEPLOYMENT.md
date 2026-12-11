@@ -103,18 +103,42 @@ If joining voice fails, see [Troubleshooting](#troubleshooting).
 
 ## Update
 
+### Automatically (recommended)
+
+Turn it on once:
+
 ```sh
 cd /opt/teamspoken/teamspoken-api/deploy
-./update.sh
+sudo ./autoupdate/install.sh
+```
+
+Every 10 minutes the server fetches `main` of both repos. When either has
+moved, it runs `update.sh` (below), which waits until nobody is in voice, so a
+merge goes live within minutes of the room emptying and no call is cut off.
+The server pulls from GitHub; GitHub needs no key to the server.
+
+- See what it did: `journalctl -u teamspoken-autoupdate -n 30`
+- Turn it off: `sudo systemctl disable --now teamspoken-autoupdate.timer`
+- A failed build leaves the running version as it was; the next merge to
+  `main` is tried again.
+- After a rollback (below) it stops updating until you run `sudo ./update.sh`
+  with no commits, which goes back to `main`.
+
+### By hand
+
+```sh
+cd /opt/teamspoken/teamspoken-api/deploy
+sudo ./update.sh
 ```
 
 It checks that nobody is in voice (and stops, or asks, if someone is), takes a
 backup when backups are set up, moves both repos to the latest `main`, rebuilds
-only what changed and waits for the API to answer. Restarting the API or the
+only what changed and waits for the API to answer. Git runs as the owner of the
+repos, so `sudo` leaves no root-owned files behind. Restarting the API or the
 web app costs a second of reconnecting; a LiveKit restart (a new version or
 changed settings) ends calls in progress.
 
-It ends by printing the way back, for example `./update.sh 1a2b3c4 5d6e7f8`:
+It ends by printing the way back, for example `sudo ./update.sh 1a2b3c4 5d6e7f8`:
 the same script with the previous commits of the API and the web app. A
 database change that went wrong is undone by restoring the backup taken just
 before (below).
