@@ -113,7 +113,7 @@ they did not exist.
 | `DELETE /api/rooms/:id` | admin | deletes the room and its messages, ends its call |
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | member | newest first, cursor paging |
 | `POST /api/rooms/:id/messages` | member | `{ body?, fileId? }` (body up to 4000 chars; at least one of the two); admin when the room's chat is off |
-| `GET /api/features` | none | `{ files, maxBytes: { image, audio } }`: whether images and voice messages are on |
+| `GET /api/features` | user | `{ files, maxBytes: { image, audio } }`: whether images and voice messages are on |
 | `POST /api/rooms/:id/files?width=&height=&durationMs=` | member | raw bytes with their `Content-Type` (WebP, JPEG, PNG or GIF up to 8 MB; WebM, Ogg or MP4 audio up to 3 MB) → `201 { file }`; same chat rules as posting; 10 a minute; 503 `files_off`, 413, 415, 507 `storage_full` |
 | `GET /api/files/:id` | member | the file's bytes; a file not yet sent is visible only to its uploader |
 | `POST /api/rooms/:id/typing` | member | 204; tells the channel's other members (`typing.started`); same chat rules as posting; 20 per 10 s |
