@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
+import { channelAccess, currentUser, outranks, requireUser } from '../auth/guards.ts'
 import { colorSchema, randomAvatarColor } from '../auth/profile.ts'
 import { endVoiceCalls, removeFromChannel, withPresence } from '../channels/membership.ts'
+import { announceMember } from '../channels/moderation.ts'
 import {
   addMember,
   createChannelWithLounge,
@@ -49,7 +50,7 @@ const patchChannelBody = z
     { message: 'Nothing to update' },
   )
 
-const patchMemberBody = z.object({ role: z.enum(['owner', 'admin', 'member']) })
+const patchMemberBody = z.object({ role: z.enum(['owner', 'admin', 'manager', 'member']) })
 
 export async function channelRoutes(app: FastifyInstance) {
   const { db, hub } = app
@@ -105,17 +106,27 @@ export async function channelRoutes(app: FastifyInstance) {
     return { members: listMembers(db, channel.id).map((member) => withPresence(app, member)) }
   })
 
-  /** Owner only. `role: "owner"` transfers ownership; the old owner becomes an admin. */
+  /**
+   * Changes someone's role. Admins and the owner give and take Manager and Admin, on people ranked
+   * below them (so an admin cannot demote another admin; the owner can). `role: "owner"` is the
+   * owner's alone and hands the channel over; the old owner becomes an admin.
+   */
   app.patch('/channels/:id/members/:userId', async (request) => {
     const me = currentUser(request)
     const params = parse(memberParams, request.params)
-    const { channel } = channelAccess(request, params.id, 'owner')
     const { role } = parse(patchMemberBody, request.body)
+    const { channel, role: myRole } = channelAccess(
+      request,
+      params.id,
+      role === 'owner' ? 'owner' : 'admin',
+    )
     if (params.userId === me.id) {
       throw badRequest('invalid_role_change', 'You cannot change your own role')
     }
     const changed = db.transaction(() => {
-      if (!getMember(db, channel.id, params.userId)) throw notFound('Member')
+      const target = getMember(db, channel.id, params.userId)
+      if (!target) throw notFound('Member')
+      if (!outranks(myRole, target.role)) throw forbidden('You cannot change this member’s role')
       if (role === 'owner') {
         setRole(db, channel.id, me.id, 'admin')
         setRole(db, channel.id, params.userId, 'owner')
@@ -124,16 +135,13 @@ export async function channelRoutes(app: FastifyInstance) {
       setRole(db, channel.id, params.userId, role)
       return [params.userId]
     })()
-    for (const userId of changed) {
-      const member = getMember(db, channel.id, userId)
-      if (!member) continue
-      hub.toChannel(channel.id, {
-        type: 'member.updated',
-        data: { channelId: channel.id, member: withPresence(app, member) },
-      })
-    }
+    for (const userId of changed) announceMember(app, channel.id, userId)
     const member = getMember(db, channel.id, params.userId)
     if (!member) throw notFound('Member')
+    app.log.info(
+      { channelId: channel.id, by: me.id, userId: params.userId, role },
+      'channel role changed',
+    )
     return { member: withPresence(app, member) }
   })
 
@@ -142,7 +150,7 @@ export async function channelRoutes(app: FastifyInstance) {
     const me = currentUser(request)
     const params = parse(memberParams, request.params)
     const leaving = params.userId === me.id
-    const { channel, role } = channelAccess(request, params.id, leaving ? 'member' : 'admin')
+    const { channel, role } = channelAccess(request, params.id, leaving ? 'member' : 'manager')
     if (leaving) {
       if (role === 'owner') {
         throw conflict(
@@ -153,10 +161,13 @@ export async function channelRoutes(app: FastifyInstance) {
     } else {
       const target = getMember(db, channel.id, params.userId)
       if (!target) throw notFound('Member')
-      // Owner can remove anyone; admins only plain members.
-      if (atLeast(target.role, role)) throw forbidden('You cannot remove this member')
+      // Only people ranked below you: the owner removes anyone, admins managers and members,
+      // managers members.
+      if (!outranks(role, target.role)) throw forbidden('You cannot remove this member')
     }
     removeFromChannel(app, channel.id, params.userId, !leaving)
+    if (!leaving)
+      app.log.info({ channelId: channel.id, by: me.id, userId: params.userId }, 'member kicked')
     return { ok: true }
   })
 }

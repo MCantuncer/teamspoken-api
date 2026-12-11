@@ -1,10 +1,20 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { atLeast, channelAccess, currentUser, requireUser, roomAccess } from '../auth/guards.ts'
+import {
+  atLeast,
+  channelAccess,
+  currentUser,
+  outranks,
+  requireUser,
+  roomAccess,
+} from '../auth/guards.ts'
 import { endVoiceCalls } from '../channels/membership.ts'
-import { createMessage, listMessages } from '../db/messages.ts'
+import { voiceRightsOf } from '../channels/moderation.ts'
+import type { ChannelRole } from '../db/channels.ts'
+import { getMember, getRole } from '../db/channels.ts'
+import { createMessage, deleteMessage, getMessage, listMessages } from '../db/messages.ts'
 import { createRoom, deleteRoom, listRooms, moveRoom, type Room, updateRoom } from '../db/rooms.ts'
-import { AppError, parse } from '../errors.ts'
+import { AppError, forbidden, notFound, parse } from '../errors.ts'
 import { createVoiceToken } from '../livekit/tokens.ts'
 import type { RoomWithVoice } from '../realtime/events.ts'
 
@@ -43,6 +53,15 @@ export async function roomRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireUser)
 
   const withVoice = (room: Room): RoomWithVoice => ({ ...room, voice: voice.usersIn(room.id) })
+
+  /** Managers and up write when a room's chat is off; nobody timed out writes. */
+  function checkCanWrite(room: Room, role: ChannelRole, userId: string) {
+    if (!room.chatEnabled && !atLeast(role, 'manager')) {
+      throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
+    }
+    const until = getMember(db, room.channelId, userId)?.timedOutUntil
+    if (until) throw new AppError(403, 'timed_out', 'You are timed out for now')
+  }
   const roomId = (params: unknown) => parse(idParams, params).id
 
   app.get('/channels/:id/rooms', async (request) => {
@@ -101,9 +120,7 @@ export async function roomRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const user = currentUser(request)
       const { room, role } = roomAccess(request, roomId(request.params))
-      if (!room.chatEnabled && !atLeast(role, 'admin')) {
-        throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
-      }
+      checkCanWrite(room, role, user.id)
       const { body } = parse(messageBody, request.body)
       const message = createMessage(db, { roomId: room.id, authorId: user.id, body: body.trim() })
       hub.toChannel(room.channelId, { type: 'message.created', data: message })
@@ -119,9 +136,7 @@ export async function roomRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const user = currentUser(request)
       const { room, role } = roomAccess(request, roomId(request.params))
-      if (!room.chatEnabled && !atLeast(role, 'admin')) {
-        throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
-      }
+      checkCanWrite(room, role, user.id)
       hub.toChannelExcept(room.channelId, user.id, {
         type: 'typing.started',
         data: { roomId: room.id, userId: user.id },
@@ -136,6 +151,36 @@ export async function roomRoutes(app: FastifyInstance) {
     if (!room.voiceEnabled) {
       throw new AppError(403, 'voice_disabled', 'This room is chat only')
     }
-    return { token: await createVoiceToken(config, user, room.id), url: config.LIVEKIT_URL }
+    const member = getMember(db, room.channelId, user.id)
+    if (!member) throw notFound('Room')
+    const rights = voiceRightsOf(member)
+    return { token: await createVoiceToken(config, user, room.id, rights), url: config.LIVEKIT_URL }
+  })
+
+  /**
+   * Deletes a message: your own, or, for managers and up, anyone's who ranks below you (someone
+   * who has left the channel counts as a member).
+   */
+  app.delete('/messages/:id', async (request) => {
+    const user = currentUser(request)
+    const message = getMessage(db, parse(idParams, request.params).id)
+    if (!message) throw notFound('Message')
+    const { room, role } = roomAccess(request, message.roomId)
+    if (message.authorId !== user.id) {
+      const authorRole = getRole(db, room.channelId, message.authorId) ?? 'member'
+      if (!atLeast(role, 'manager') || !outranks(role, authorRole)) {
+        throw forbidden('You cannot delete this message')
+      }
+      app.log.info(
+        { channelId: room.channelId, by: user.id, messageId: message.id },
+        'message deleted',
+      )
+    }
+    deleteMessage(db, message.id)
+    hub.toChannel(room.channelId, {
+      type: 'message.deleted',
+      data: { id: message.id, roomId: room.id },
+    })
+    return { ok: true }
   })
 }
