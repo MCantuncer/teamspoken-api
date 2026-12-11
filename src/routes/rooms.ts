@@ -9,12 +9,14 @@ import {
   roomAccess,
 } from '../auth/guards.ts'
 import { endVoiceCalls } from '../channels/membership.ts'
-import { voiceRightsOf } from '../channels/moderation.ts'
+import { checkCanWrite as checkWrite, voiceRightsOf } from '../channels/moderation.ts'
 import type { ChannelRole } from '../db/channels.ts'
 import { getMember, getRole } from '../db/channels.ts'
+import { attachFile, fileKeysOfMessage, getFile, toFileInfo } from '../db/files.ts'
 import { createMessage, deleteMessage, getMessage, listMessages } from '../db/messages.ts'
 import { createRoom, deleteRoom, listRooms, moveRoom, type Room, updateRoom } from '../db/rooms.ts'
 import { AppError, forbidden, notFound, parse } from '../errors.ts'
+import { fileKeysOf, purgeFiles } from '../files/purge.ts'
 import { createVoiceToken } from '../livekit/tokens.ts'
 import type { RoomWithVoice } from '../realtime/events.ts'
 
@@ -41,12 +43,19 @@ const messagesQuery = z.object({
   before: z.string().min(1).max(64).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 })
-const messageBody = z.object({
-  body: z
-    .string()
-    .refine((value) => value.trim().length > 0, 'Message cannot be empty')
-    .refine((value) => value.length <= 4000, 'Message must be at most 4000 characters'),
-})
+const messageBody = z
+  .object({
+    body: z
+      .string()
+      .refine((value) => value.length <= 4000, 'Message must be at most 4000 characters')
+      .default(''),
+    /** An image or voice message uploaded to this room by the sender (`POST /rooms/:id/files`). */
+    fileId: z.string().min(1).max(64).optional(),
+  })
+  .refine(
+    (value) => value.body.trim().length > 0 || value.fileId !== undefined,
+    'Message cannot be empty',
+  )
 
 export async function roomRoutes(app: FastifyInstance) {
   const { db, config, hub, voice } = app
@@ -54,14 +63,8 @@ export async function roomRoutes(app: FastifyInstance) {
 
   const withVoice = (room: Room): RoomWithVoice => ({ ...room, voice: voice.usersIn(room.id) })
 
-  /** Managers and up write when a room's chat is off; nobody timed out writes. */
-  function checkCanWrite(room: Room, role: ChannelRole, userId: string) {
-    if (!room.chatEnabled && !atLeast(role, 'manager')) {
-      throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
-    }
-    const until = getMember(db, room.channelId, userId)?.timedOutUntil
-    if (until) throw new AppError(403, 'timed_out', 'You are timed out for now')
-  }
+  const checkCanWrite = (room: Room, role: ChannelRole, userId: string) =>
+    checkWrite(db, room, role, userId)
   const roomId = (params: unknown) => parse(idParams, params).id
 
   app.get('/channels/:id/rooms', async (request) => {
@@ -99,7 +102,9 @@ export async function roomRoutes(app: FastifyInstance) {
 
   app.delete('/rooms/:id', async (request) => {
     const { room } = roomAccess(request, roomId(request.params), 'admin')
+    const keys = fileKeysOf(app, [room.id])
     deleteRoom(db, room.id)
+    purgeFiles(app, keys)
     endVoiceCalls(app, [room.id])
     hub.toChannel(room.channelId, {
       type: 'room.deleted',
@@ -121,8 +126,18 @@ export async function roomRoutes(app: FastifyInstance) {
       const user = currentUser(request)
       const { room, role } = roomAccess(request, roomId(request.params))
       checkCanWrite(room, role, user.id)
-      const { body } = parse(messageBody, request.body)
-      const message = createMessage(db, { roomId: room.id, authorId: user.id, body: body.trim() })
+      const { body, fileId } = parse(messageBody, request.body)
+      const message = db.transaction(() => {
+        const created = createMessage(db, { roomId: room.id, authorId: user.id, body: body.trim() })
+        if (!fileId) return created
+        if (
+          !attachFile(db, { fileId, messageId: created.id, roomId: room.id, uploaderId: user.id })
+        ) {
+          throw new AppError(400, 'invalid_file', 'That file cannot be sent here')
+        }
+        const file = getFile(db, fileId)
+        return { ...created, file: file ? toFileInfo(file) : null }
+      })()
       hub.toChannel(room.channelId, { type: 'message.created', data: message })
       return reply.code(201).send({ message })
     },
@@ -176,7 +191,10 @@ export async function roomRoutes(app: FastifyInstance) {
         'message deleted',
       )
     }
+    // The attached image or voice message goes too: its row with the message, its bytes after.
+    const keys = fileKeysOfMessage(db, message.id)
     deleteMessage(db, message.id)
+    purgeFiles(app, keys)
     hub.toChannel(room.channelId, {
       type: 'message.deleted',
       data: { id: message.id, roomId: room.id },

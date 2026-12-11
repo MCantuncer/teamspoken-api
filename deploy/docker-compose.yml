@@ -52,6 +52,12 @@ services:
       EMAIL_FROM: ${EMAIL_FROM:-Speik <no-reply@${APP_DOMAIN}>}
       # Only Caddy and LiveKit can reach the API (the port is published on localhost only).
       TRUST_PROXY: "true"
+      # Images and voice messages in chat. Left empty, the attach and record buttons stay hidden.
+      FILES_S3_ENDPOINT: ${FILES_S3_ENDPOINT:-}
+      FILES_S3_BUCKET: ${FILES_S3_BUCKET:-}
+      FILES_S3_ACCESS_KEY_ID: ${FILES_S3_ACCESS_KEY_ID:-}
+      FILES_S3_SECRET_ACCESS_KEY: ${FILES_S3_SECRET_ACCESS_KEY:-}
+      FILES_MAX_TOTAL_MB: ${FILES_MAX_TOTAL_MB:-9000}
     ports:
       - "127.0.0.1:3000:3000"
     volumes:

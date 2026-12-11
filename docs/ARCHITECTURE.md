@@ -57,8 +57,10 @@ its own chat history and its own voice call.
 | `invites` | code, channel id, created_by, max_uses, uses, expires_at, revoked |
 | `rooms` | id, channel id, name, position, chat_enabled, created_at |
 | `messages` | id (ULID, sortable), room id, author id, body, created_at, edited_at |
+| `files` | id, room id, uploader id, message id (`NULL` until sent), kind (`image` or `audio`), mime, size, width, height, duration_ms, storage key, created_at. The bytes live in an S3 bucket (Cloudflare R2), not in the database |
 
-Deleting a channel deletes its memberships, rooms, messages and invites.
+Deleting a channel deletes its memberships, rooms, messages, files and invites.
+Files uploaded but never sent are removed after an hour.
 
 Roles, per channel (each acts only on people ranked below them):
 
@@ -139,8 +141,11 @@ they did not exist.
 | `PATCH /api/rooms/:id` | admin | `{ name?, chatEnabled?, voiceEnabled?, position? }`; voice off ends the room's call |
 | `DELETE /api/rooms/:id` | admin | deletes the room and its messages, ends its call |
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | member | newest first, cursor paging |
-| `POST /api/rooms/:id/messages` | member | `{ body }` (1 to 4000 chars); manager when the room's chat is off; 403 `timed_out` |
-| `DELETE /api/messages/:id` | member / manager | your own message, or (manager and up) one by someone ranked below you |
+| `POST /api/rooms/:id/messages` | member | `{ body?, fileId? }` (body up to 4000 chars; at least one of the two); manager when the room's chat is off; 403 `timed_out` |
+| `DELETE /api/messages/:id` | member / manager | your own message, or (manager and up) one by someone ranked below you; its image or voice message is deleted from storage too |
+| `GET /api/features` | user | `{ files, maxBytes: { image, audio } }`: whether images and voice messages are on |
+| `POST /api/rooms/:id/files?width=&height=&durationMs=` | member | raw bytes with their `Content-Type` (WebP, JPEG, PNG or GIF up to 8 MB; WebM, Ogg or MP4 audio up to 3 MB) → `201 { file }`; same chat rules as posting; 10 a minute; 503 `files_off`, 413, 415, 507 `storage_full` |
+| `GET /api/files/:id` | member | the file's bytes; a file not yet sent is visible only to its uploader |
 | `POST /api/rooms/:id/typing` | member | 204; tells the channel's other members (`typing.started`); same chat rules as posting; 20 per 10 s |
 | `POST /api/rooms/:id/voice-token` | member | `{ token, url }` LiveKit JWT for that room, 6 h TTL; 403 `voice_disabled` in a chat-only room |
 | `GET /api/admin/users` | site admin | every account: nickname, email, confirmed, joined, admin, channel count, online |
@@ -184,8 +189,10 @@ These fill in details the table above leaves open.
   - `MyChannel`: `Channel & { role }`, role `owner`, `admin` or `member`.
   - `Member`: `User & { role, joinedAt, voiceMuted, timedOutUntil, online }` (`timedOutUntil` is null unless a time-out is running).
   - `Room`: `{ id, channelId, name, position, chatEnabled, voiceEnabled, createdAt, voice: [userId] }`.
-  - `Message`: `{ id, roomId, authorId, body, createdAt, editedAt }`
-    (`editedAt` is `null` until edited).
+  - `Message`: `{ id, roomId, authorId, body, createdAt, editedAt, file }`
+    (`editedAt` is `null` until edited; `file` is `null` or a `FileInfo`).
+  - `FileInfo`: `{ id, kind, mime, size, width, height, durationMs }` (`kind` is
+    `image` or `audio`; width and height for images, durationMs for audio).
   - `Invite`: `{ code, channelId, createdBy, maxUses, uses, expiresAt, createdAt, url }`
     (`createdBy` is `null` for the seeded owner invite).
 - Responses:

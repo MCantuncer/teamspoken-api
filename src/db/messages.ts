@@ -1,4 +1,5 @@
 import type { Db } from './database.ts'
+import { type FileInfo, type FileRow, toFileInfo } from './files.ts'
 import { newId, toIso, toIsoOrNull } from './ids.ts'
 
 export type Message = {
@@ -8,6 +9,8 @@ export type Message = {
   body: string
   createdAt: string
   editedAt: string | null
+  /** An image or a voice message sent with it, or null. */
+  file: FileInfo | null
 }
 
 type MessageRow = {
@@ -19,13 +22,14 @@ type MessageRow = {
   edited_at: number | null
 }
 
-const toMessage = (row: MessageRow): Message => ({
+const toMessage = (row: MessageRow, file: FileRow | undefined = undefined): Message => ({
   id: row.id,
   roomId: row.room_id,
   authorId: row.author_id,
   body: row.body,
   createdAt: toIso(row.created_at),
   editedAt: toIsoOrNull(row.edited_at),
+  file: file ? toFileInfo(file) : null,
 })
 
 export function createMessage(
@@ -61,7 +65,18 @@ export function listMessages(
     )
     .all({ roomId: input.roomId, before: input.before ?? null, limit: input.limit + 1 })
   const hasMore = rows.length > input.limit
-  return { messages: rows.slice(0, input.limit).map(toMessage), hasMore }
+  const page = rows.slice(0, input.limit)
+  const files = new Map<string, FileRow>()
+  if (page.length) {
+    const ids = page.map((row) => row.id)
+    for (const file of db
+      .prepare<string[], FileRow>(
+        `SELECT * FROM files WHERE message_id IN (${ids.map(() => '?').join(',')})`,
+      )
+      .all(...ids))
+      if (file.message_id) files.set(file.message_id, file)
+  }
+  return { messages: page.map((row) => toMessage(row, files.get(row.id))), hasMore }
 }
 
 export function getMessage(db: Db, id: string): Message | undefined {

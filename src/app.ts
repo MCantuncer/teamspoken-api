@@ -12,11 +12,14 @@ import { bootstrap } from './db/bootstrap.ts'
 import { type Db, openDatabase } from './db/database.ts'
 import { createMailer, type Mailer } from './email/mailer.ts'
 import { AppError } from './errors.ts'
+import { sweepUnsentFiles } from './files/purge.ts'
+import { type FileStore, memoryStore, storeFromConfig } from './files/store.ts'
 import { VoicePresence } from './livekit/presence.ts'
 import { Hub } from './realtime/hub.ts'
 import { adminRoutes } from './routes/admin.ts'
 import { authRoutes } from './routes/auth.ts'
 import { channelRoutes } from './routes/channels.ts'
+import { fileRoutes } from './routes/files.ts'
 import { healthRoutes } from './routes/health.ts'
 import { inviteRoutes, inviteUrl } from './routes/invites.ts'
 import { livekitRoutes } from './routes/livekit.ts'
@@ -29,6 +32,8 @@ export type BuildAppOptions = {
   config: Config
   /** Use an already open database (tests); otherwise DATABASE_PATH is opened. */
   db?: Db
+  /** File storage to use (tests); otherwise from FILES_STORE and the FILES_S3_* settings. */
+  files?: FileStore | null
   logger?: FastifyServerOptions['logger']
   /** Where emails go (tests); otherwise Resend, or the log without RESEND_API_KEY. */
   mailer?: Mailer
@@ -51,9 +56,20 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   app.decorate('voice', new VoicePresence())
   app.decorate('mailer', options.mailer ?? createMailer(config, app.log))
   app.decorate('timeOuts', new TimeOutTimers())
+  const files =
+    options.files !== undefined
+      ? options.files
+      : config.FILES_STORE === 'memory'
+        ? memoryStore()
+        : storeFromConfig(config)
+  app.decorate('files', files)
+  // Uploads nobody sent within the hour are removed, rows and bytes.
+  const sweep = setInterval(() => void sweepUnsentFiles(app), 10 * 60_000)
+  sweep.unref()
   app.decorateRequest('user', null)
   app.decorateRequest('sessionHash', null)
   app.addHook('onClose', async () => {
+    clearInterval(sweep)
     app.hub.close()
     app.timeOuts.close()
     db.close()
@@ -101,6 +117,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       await api.register(roomRoutes)
       await api.register(moderationRoutes)
       await api.register(adminRoutes)
+      await api.register(fileRoutes)
       await api.register(livekitRoutes)
       await api.register(wsRoutes)
     },

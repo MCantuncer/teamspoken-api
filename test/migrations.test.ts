@@ -36,8 +36,9 @@ test('002 turns the friend group into one channel and keeps everything', async (
     '002_channels.sql',
     '003_sign_in_links.sql',
     '004_room_voice.sql',
-    '005_email_logins.sql',
-    '006_roles_and_moderation.sql',
+    '005_files.sql',
+    '006_email_logins.sql',
+    '007_roles_and_moderation.sql',
   ])
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1, 'foreign keys back on')
   assert.deepEqual(db.pragma('foreign_key_check'), [])
@@ -138,7 +139,7 @@ test('a migration that breaks a foreign key is rolled back', async (t) => {
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1)
 })
 
-test('005 keeps existing accounts, with no password until they set one', async (t) => {
+test('006 keeps existing accounts, with no password until they set one', async (t) => {
   const db = databaseAt001(t)
   db.exec("INSERT INTO users VALUES ('u1', 'Alice', 'alice', '#111111', 'owner', 1000)")
   migrate(db, MIGRATIONS)

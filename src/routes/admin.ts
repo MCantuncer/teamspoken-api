@@ -10,6 +10,7 @@ import {
   setRole,
   successorOf,
 } from '../db/channels.ts'
+import { fileKeysOfUploader } from '../db/files.ts'
 import { listRooms } from '../db/rooms.ts'
 import { deleteOtherSessions } from '../db/sessions.ts'
 import { createSignInLink, SIGN_IN_LINK_TTL_MS, signInUrl } from '../db/signInLinks.ts'
@@ -21,6 +22,7 @@ import {
   setSiteAdmin,
 } from '../db/users.ts'
 import { badRequest, conflict, notFound, parse } from '../errors.ts'
+import { fileKeysOf, purgeFiles } from '../files/purge.ts'
 
 const userParams = z.object({ id: z.string().min(1).max(64) })
 const patchUserBody = z.object({ siteAdmin: z.boolean() })
@@ -72,7 +74,7 @@ export async function adminRoutes(app: FastifyInstance) {
   })
 
   /**
-   * Removes an account for good: its messages go with it. Each channel it owned passes to its
+   * Removes an account for good: its messages, images and voice messages go with it. Each channel it owned passes to its
    * highest-ranked, longest-standing member; a channel with nobody else in it is deleted.
    */
   app.delete('/admin/users/:id', async (request) => {
@@ -87,7 +89,7 @@ export async function adminRoutes(app: FastifyInstance) {
 
     const { handedOver, deleted } = db.transaction(() => {
       const handedOver: { channelId: string; userId: string }[] = []
-      const deleted: { channelId: string; roomIds: string[] }[] = []
+      const deleted: { channelId: string; roomIds: string[]; keys: string[] }[] = []
       for (const channelId of ownedChannelIds(db, id)) {
         const next = successorOf(db, channelId, id)
         if (next) {
@@ -96,22 +98,27 @@ export async function adminRoutes(app: FastifyInstance) {
           setRole(db, channelId, next, 'owner')
           handedOver.push({ channelId, userId: next })
         } else {
-          deleted.push({ channelId, roomIds: listRooms(db, channelId).map((room) => room.id) })
+          const roomIds = listRooms(db, channelId).map((room) => room.id)
+          deleted.push({ channelId, roomIds, keys: fileKeysOf(app, roomIds) })
           deleteChannel(db, channelId)
         }
       }
       return { handedOver, deleted }
     })()
 
-    for (const { channelId, roomIds } of deleted) {
+    for (const { channelId, roomIds, keys } of deleted) {
       endVoiceCalls(app, roomIds)
+      purgeFiles(app, keys)
       hub.toUsers([id], { type: 'channel.deleted', data: { id: channelId } })
     }
     for (const { channelId, userId } of handedOver) announceMember(app, channelId, userId)
     // Out of every channel the usual way: calls end for them and everyone is told.
     for (const channelId of channelIdsOf(db, id)) removeFromChannel(app, channelId, id, true)
     for (const hash of deleteOtherSessions(db, id)) hub.disconnectSession(hash)
+    // Their images and voice messages go with their messages: the rows by cascade, the bytes here.
+    const keys = fileKeysOfUploader(db, id)
     deleteUser(db, id)
+    purgeFiles(app, keys)
     app.log.info({ by: me.id, userId: id }, 'account removed by an admin')
     return { ok: true }
   })

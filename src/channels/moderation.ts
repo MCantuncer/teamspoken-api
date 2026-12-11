@@ -1,9 +1,23 @@
 import type { FastifyInstance } from 'fastify'
-import { type ChannelMember, getMember } from '../db/channels.ts'
+import { atLeast } from '../auth/guards.ts'
+import { type ChannelMember, type ChannelRole, getMember } from '../db/channels.ts'
+import type { Db } from '../db/database.ts'
+import type { Room } from '../db/rooms.ts'
 import { listRooms } from '../db/rooms.ts'
+import { AppError } from '../errors.ts'
 import { applyVoiceRights } from '../livekit/service.ts'
 import type { VoiceRights } from '../livekit/tokens.ts'
 import { withPresence } from './membership.ts'
+
+/** Writing in a room (a message, a file, "typing"): managers and up when its chat is off; nobody timed out. */
+export function checkCanWrite(db: Db, room: Room, role: ChannelRole, userId: string) {
+  if (!room.chatEnabled && !atLeast(role, 'manager')) {
+    throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
+  }
+  if (getMember(db, room.channelId, userId)?.timedOutUntil) {
+    throw new AppError(403, 'timed_out', 'You are timed out for now')
+  }
+}
 
 /** What a member may send in the channel's calls, from their mute and time-out. */
 export const voiceRightsOf = (
