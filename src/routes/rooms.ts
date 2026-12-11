@@ -2,9 +2,11 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { atLeast, channelAccess, currentUser, requireUser, roomAccess } from '../auth/guards.ts'
 import { endVoiceCalls } from '../channels/membership.ts'
+import { attachFile, getFile, toFileInfo } from '../db/files.ts'
 import { createMessage, listMessages } from '../db/messages.ts'
 import { createRoom, deleteRoom, listRooms, moveRoom, type Room, updateRoom } from '../db/rooms.ts'
 import { AppError, parse } from '../errors.ts'
+import { fileKeysOf, purgeFiles } from '../files/purge.ts'
 import { createVoiceToken } from '../livekit/tokens.ts'
 import type { RoomWithVoice } from '../realtime/events.ts'
 
@@ -31,12 +33,19 @@ const messagesQuery = z.object({
   before: z.string().min(1).max(64).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 })
-const messageBody = z.object({
-  body: z
-    .string()
-    .refine((value) => value.trim().length > 0, 'Message cannot be empty')
-    .refine((value) => value.length <= 4000, 'Message must be at most 4000 characters'),
-})
+const messageBody = z
+  .object({
+    body: z
+      .string()
+      .refine((value) => value.length <= 4000, 'Message must be at most 4000 characters')
+      .default(''),
+    /** An image or voice message uploaded to this room by the sender (`POST /rooms/:id/files`). */
+    fileId: z.string().min(1).max(64).optional(),
+  })
+  .refine(
+    (value) => value.body.trim().length > 0 || value.fileId !== undefined,
+    'Message cannot be empty',
+  )
 
 export async function roomRoutes(app: FastifyInstance) {
   const { db, config, hub, voice } = app
@@ -80,7 +89,9 @@ export async function roomRoutes(app: FastifyInstance) {
 
   app.delete('/rooms/:id', async (request) => {
     const { room } = roomAccess(request, roomId(request.params), 'admin')
+    const keys = fileKeysOf(app, [room.id])
     deleteRoom(db, room.id)
+    purgeFiles(app, keys)
     endVoiceCalls(app, [room.id])
     hub.toChannel(room.channelId, {
       type: 'room.deleted',
@@ -104,8 +115,18 @@ export async function roomRoutes(app: FastifyInstance) {
       if (!room.chatEnabled && !atLeast(role, 'admin')) {
         throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
       }
-      const { body } = parse(messageBody, request.body)
-      const message = createMessage(db, { roomId: room.id, authorId: user.id, body: body.trim() })
+      const { body, fileId } = parse(messageBody, request.body)
+      const message = db.transaction(() => {
+        const created = createMessage(db, { roomId: room.id, authorId: user.id, body: body.trim() })
+        if (!fileId) return created
+        if (
+          !attachFile(db, { fileId, messageId: created.id, roomId: room.id, uploaderId: user.id })
+        ) {
+          throw new AppError(400, 'invalid_file', 'That file cannot be sent here')
+        }
+        const file = getFile(db, fileId)
+        return { ...created, file: file ? toFileInfo(file) : null }
+      })()
       hub.toChannel(room.channelId, { type: 'message.created', data: message })
       return reply.code(201).send({ message })
     },
