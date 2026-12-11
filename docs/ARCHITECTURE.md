@@ -98,7 +98,7 @@ channel. Any signed-in user can create a channel and becomes its owner.
 
 All routes are under `/api`. JSON in and out. Auth is an httpOnly, Secure,
 SameSite=Lax cookie named `ts_session` (opaque random token; only its hash is
-stored). "member", "admin" and "owner" below mean that role or higher in the
+stored). "member", "manager", "admin" and "owner" below mean that role or higher in the
 channel concerned; anyone else gets `404` for that channel and its rooms, as if
 they did not exist.
 
@@ -182,7 +182,7 @@ These fill in details the table above leaves open.
     from the first two words of the name ("Game night" → "GN") unless set
     explicitly (`customInitials: true`). No emoji or symbols.
   - `MyChannel`: `Channel & { role }`, role `owner`, `admin` or `member`.
-  - `Member`: `User & { role, joinedAt, online }`.
+  - `Member`: `User & { role, joinedAt, voiceMuted, timedOutUntil, online }` (`timedOutUntil` is null unless a time-out is running).
   - `Room`: `{ id, channelId, name, position, chatEnabled, voiceEnabled, createdAt, voice: [userId] }`.
   - `Message`: `{ id, roomId, authorId, body, createdAt, editedAt }`
     (`editedAt` is `null` until edited).
