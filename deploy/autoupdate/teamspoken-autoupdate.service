@@ -1,0 +1,12 @@
+# Installed by install.sh, which fills in the path.
+[Unit]
+Description=Speik automatic update (when main moved and nobody is in voice)
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@DEPLOY_DIR@/autoupdate/autoupdate.sh
+# rclone (for the backup before an update) reads its remote from root's config.
+Environment=HOME=/root
+Nice=10
