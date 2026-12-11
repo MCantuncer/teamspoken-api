@@ -68,7 +68,27 @@ two images, starts everything and prints a single-use invite link. Open it:
 whoever joins with it owns the first channel. Certificates are issued on the
 first start and renewed automatically.
 
-## 4. Try a call
+## 4. Lock the server down
+
+Once you can log in with your SSH key (the provider adds it when you create the
+server), run this once:
+
+```sh
+cd /opt/teamspoken/teamspoken-api/deploy
+sudo ./harden.sh
+```
+
+It turns off password logins for SSH (it refuses to if it finds no SSH key, so
+you can't lock yourself out), sets up the firewall from step 2, and makes
+Ubuntu install security updates every night, restarting at 05:00 Istanbul time
+when an update needs it. Keep your current session open and check that a new
+`ssh` login still works before you close it.
+
+The firewall also covers Docker: the API and web containers only listen on the
+server itself, and Caddy and LiveKit use the host's network, so `ufw`'s rules
+apply to them.
+
+## 5. Try a call
 
 1. Create an invite in the app and open it on a second device, ideally on a
    different network (a phone on mobile data is a good test).
