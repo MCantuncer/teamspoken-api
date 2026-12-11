@@ -36,6 +36,7 @@ test('002 turns the friend group into one channel and keeps everything', async (
     '002_channels.sql',
     '003_sign_in_links.sql',
     '004_room_voice.sql',
+    '005_files.sql',
   ])
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1, 'foreign keys back on')
   assert.deepEqual(db.pragma('foreign_key_check'), [])

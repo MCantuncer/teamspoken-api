@@ -13,6 +13,9 @@ export const testConfig: Config = {
   LIVEKIT_API_SECRET: 'secret-secret-secret-secret-secret',
   COOKIE_SECURE: true,
   TRUST_PROXY: false,
+  FILES_S3_REGION: 'auto',
+  FILES_STORE: 'memory',
+  FILES_MAX_TOTAL_MB: 9000,
   LOG_LEVEL: 'silent',
 }
 
