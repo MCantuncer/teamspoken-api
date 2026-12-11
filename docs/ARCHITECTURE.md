@@ -18,13 +18,13 @@ project files.
 ```
             browser (React 19 + Liquid Glass + livekit-client)
                |  HTTPS /api, WSS /api/ws         |  WebRTC (UDP 50000-60000,
-               v                                   v   TCP 7881, TURN 443/3478)
+               v                                   v   TCP 7881, TURN on 443)
    +-------------------- one EU VPS (Docker Compose) ----------------------+
    |  Caddy (TLS, :443)                                                    |
    |   ├─ app.example  -> web (static files)                               |
    |   ├─ app.example/api -> api (Fastify, :3000)                          |
    |   ├─ rtc.example  -> livekit (signal, :7880)                          |
-   |   └─ turn.example -> livekit TURN/TLS (planned)                       |
+   |   └─ turn.example -> livekit TURN (TLS taken off by Caddy, :5349)     |
    |  api  ── SQLite file (WAL)            livekit ── redis (optional)     |
    |   └─ receives LiveKit webhooks (who is in which voice room)           |
    +-----------------------------------------------------------------------+
@@ -262,16 +262,19 @@ The numbers live in teamspoken-web: `src/features/voice/screenShare.ts` and
 
 ## Network and hosting
 
-Setup, step by step: [DEPLOYMENT.md](DEPLOYMENT.md). The first version runs
-without TURN: media goes over UDP, with WebRTC over TCP 7881 as the fallback.
-TURN/TLS on 443 is the next addition.
+Setup, step by step: [DEPLOYMENT.md](DEPLOYMENT.md). Media goes over UDP, with
+WebRTC over TCP 7881 as the first fallback and LiveKit's TURN on port 443 as
+the last: over UDP 443, then over TLS on TCP 443 for networks that only let
+web traffic out.
 
 - One EU VPS (Hetzner CX23 or similar, about €6 a month, 20 TB traffic).
-- Ports: 80 and 443 TCP (HTTPS and TURN/TLS), 3478 UDP (TURN/UDP),
+- Ports: 80 and 443 TCP (HTTPS and TURN/TLS), 443 UDP (TURN/UDP),
   7881 TCP (WebRTC over TCP), 50000 to 60000 UDP (WebRTC).
-- TURN/TLS on 443 is the fallback for Turkish ISPs or carriers that throttle
-  UDP or block unusual ports. TURN needs its own hostname and a real
-  certificate. Generated with LiveKit's `livekit/generate` tool.
+- TURN/TLS shares TCP 443 with the website: Caddy, built with the layer4
+  module, reads the name each connection asks for and hands the TURN name's
+  connections to LiveKit with TLS taken off (`external_tls`). TURN has its own
+  hostname and a certificate Caddy issues like the others. HTTP/3 is off,
+  because UDP 443 is TURN's.
 - Use a neutral domain and keep a spare. Do not proxy media through Cloudflare.
 
 ## Stack, with what was double-checked (December 2026)
@@ -286,7 +289,7 @@ TURN/TLS on 443 is the next addition.
 | better-sqlite3 | 13.x | npm | synchronous, fast, zero-ops; WAL mode is plenty for 10 users |
 | zod | 4.x | npm | request validation |
 | livekit-server-sdk | 2.x | npm | access tokens and webhook verification |
-| LiveKit server | v1.13 | Docker Hub tags | open source SFU, built-in TURN, simulcast, SVC, AV1 |
+| LiveKit server | v1.14 | Docker Hub tags | open source SFU, built-in TURN, simulcast, SVC, AV1 |
 | React | 19.x | npm | required by Liquid Glass |
 | Vite | 8.x | npm | `@vitejs/plugin-react` 6 requires Vite 8 |
 | Tailwind CSS | 4.x | npm | required by Liquid Glass |
