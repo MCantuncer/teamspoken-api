@@ -160,3 +160,19 @@ export function totalFileBytes(db: Db): number {
     0
   )
 }
+
+/** The stored key of a message's attachment, if it has one, to purge once the message goes. */
+export function fileKeysOfMessage(db: Db, messageId: string): string[] {
+  return db
+    .prepare<[string], { key: string }>('SELECT key FROM files WHERE message_id = ?')
+    .all(messageId)
+    .map((row) => row.key)
+}
+
+/** Every file an account uploaded, to purge once the account goes. */
+export function fileKeysOfUploader(db: Db, userId: string): string[] {
+  return db
+    .prepare<[string], { key: string }>('SELECT key FROM files WHERE uploader_id = ?')
+    .all(userId)
+    .map((row) => row.key)
+}

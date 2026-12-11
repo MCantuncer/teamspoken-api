@@ -208,25 +208,44 @@ test('members list shows roles and online state', async (t) => {
   assert.ok(members.every((m: { joinedAt: string }) => !Number.isNaN(Date.parse(m.joinedAt))))
 })
 
-test('only the owner changes roles', async (t) => {
+test('admins and the owner change the roles of people ranked below them', async (t) => {
   const app = await setup(t)
   const { owner, admin, member } = await crew(app)
   const memberUrl = (userId: string) => `/api/channels/${app.channelId}/members/${userId}`
-
-  const byAdmin = await call(app, admin.session, 'PATCH', memberUrl(member.user.id), {
-    role: 'admin',
+  const manager = await join(app, await invite(app, owner.session, app.channelId), 'Manager')
+  const made = await call(app, admin.session, 'PATCH', memberUrl(manager.user.id), {
+    role: 'manager',
   })
-  assert.equal(byAdmin.statusCode, 403)
+  assert.equal(made.statusCode, 200, made.body)
+  assert.equal(made.json().member.role, 'manager')
+
+  const byManager = await call(app, manager.session, 'PATCH', memberUrl(member.user.id), {
+    role: 'manager',
+  })
+  assert.equal(byManager.statusCode, 403)
   const byMember = await call(app, member.session, 'PATCH', memberUrl(admin.user.id), {
     role: 'member',
   })
   assert.equal(byMember.statusCode, 403)
+  // An admin adds admins but cannot demote one, nor hand the channel over.
+  const adminOnAdmin = await call(app, admin.session, 'PATCH', memberUrl(owner.user.id), {
+    role: 'member',
+  })
+  assert.equal(adminOnAdmin.statusCode, 403)
+  const adminOwner = await call(app, admin.session, 'PATCH', memberUrl(member.user.id), {
+    role: 'owner',
+  })
+  assert.equal(adminOwner.statusCode, 403)
 
-  const promoted = await call(app, owner.session, 'PATCH', memberUrl(member.user.id), {
+  const promoted = await call(app, admin.session, 'PATCH', memberUrl(member.user.id), {
     role: 'admin',
   })
   assert.equal(promoted.statusCode, 200)
   assert.equal(promoted.json().member.role, 'admin')
+  const notByPeer = await call(app, admin.session, 'PATCH', memberUrl(member.user.id), {
+    role: 'member',
+  })
+  assert.equal(notByPeer.statusCode, 403)
   const demoted = await call(app, owner.session, 'PATCH', memberUrl(admin.user.id), {
     role: 'member',
   })

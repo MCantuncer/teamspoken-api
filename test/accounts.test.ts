@@ -90,7 +90,12 @@ test('email and password log in from a new device; the nickname plays no part', 
   const me = await call(app, session, 'GET', '/api/me')
   assert.deepEqual(me.json(), {
     user: { ...alice.user, nickname: 'Alicia' },
-    account: { email: 'Alice@Example.com', emailVerified: false, hasPassword: true },
+    account: {
+      email: 'Alice@Example.com',
+      emailVerified: false,
+      hasPassword: true,
+      siteAdmin: true,
+    },
   })
 })
 
@@ -185,6 +190,7 @@ test('a confirmation link for an address the account has left confirms nothing',
     email: 'alice@new.example',
     emailVerified: false,
     hasPassword: true,
+    siteAdmin: true,
   })
   assert.deepEqual((await post(app, '/api/auth/verify-email', { token: old })).json(), INVALID_LINK)
   const fresh = lastLink(app)
@@ -285,6 +291,7 @@ test('an account made before emails adds an email and a password without a curre
     email: null,
     emailVerified: false,
     hasPassword: false,
+    siteAdmin: true,
   })
   const noEmail = await call(app, alice.session, 'POST', '/api/me/email/verify')
   assert.equal(noEmail.json().error.code, 'no_email')

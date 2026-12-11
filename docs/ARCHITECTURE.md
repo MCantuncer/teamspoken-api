@@ -46,14 +46,14 @@ its own chat history and its own voice call.
 
 | Table | Purpose |
 |---|---|
-| `users` | id, nickname, avatar colour, created_at. No role: roles are per channel |
+| `users` | id, nickname, avatar colour, created_at, `site_admin` (runs the instance: the Admin page). Channel roles are per channel |
 | `sessions` | SHA-256 hash of the session token, user id, expiry |
 | `users` login columns | `email` (as typed), `email_key` (lower-cased, unique), `email_verified_at`, `password_hash` (scrypt, `scrypt$N$r$p$salt$key`), `failed_logins`, `locked_until`; all `NULL` on accounts made before emails |
 | `email_verifications` | SHA-256 hash of a "confirm your email" token, user id, the email it was sent to, expiry (24 h) |
 | `password_resets` | SHA-256 hash of a "forgot password" token, user id, expiry (30 min) |
 | `sign_in_links` | SHA-256 hash of a one-time sign-in token, user id, expiry; deleted when used |
 | `channels` | id, name, initials (1 to 3 letters or digits, `NULL` = derived from the name), colour, created_at |
-| `channel_members` | channel id, user id, role (`owner`, `admin` or `member`), position (that user's dock order), joined_at. At most one owner per channel |
+| `channel_members` | channel id, user id, role (`owner`, `admin`, `manager` or `member`), position (that user's dock order), joined_at, `voice_muted` (a manager closed their mic in the channel's calls), `timed_out_until` (read and listen only until then). At most one owner per channel |
 | `invites` | code, channel id, created_by, max_uses, uses, expires_at, revoked |
 | `rooms` | id, channel id, name, position, chat_enabled, created_at |
 | `messages` | id (ULID, sortable), room id, author id, body, created_at, edited_at |
@@ -63,19 +63,32 @@ its own chat history and its own voice call.
 Deleting a channel deletes its memberships, rooms, messages, files and invites.
 Files uploaded but never sent are removed after an hour.
 
-Roles, per channel:
+Roles, per channel (each acts only on people ranked below them):
 
-| Can | member | admin | owner |
-|---|---|---|---|
-| read and write chat, join voice, list rooms and members | yes | yes | yes |
-| write when a room's chat is off | | yes | yes |
-| rename the channel, set its initials and colour | | yes | yes |
-| create, rename, reorder and delete rooms; turn a room's chat off or on | | yes | yes |
-| create, list and revoke invites | | yes | yes |
-| kick members | | plain members only | anyone |
-| promote and demote admins, hand ownership over | | | yes |
-| delete the channel | | | yes |
-| leave the channel | yes | yes | no (hand ownership over or delete it first) |
+| Can | member | manager | admin | owner |
+|---|---|---|---|---|
+| read and write chat, join voice, list rooms and members, delete own messages | yes | yes | yes | yes |
+| write when a room's chat is off | | yes | yes | yes |
+| mute someone's mic in the channel's calls, stop their screen share, move them to another room's call | | yes | yes | yes |
+| time someone out for 10 minutes, an hour or a day (read and listen only) | | yes | yes | yes |
+| delete someone's message, kick someone | | yes | yes | yes |
+| make someone a manager or an admin, or a member again | | | yes | yes |
+| rename the channel, set its initials and colour | | | yes | yes |
+| create, rename, reorder and delete rooms; turn a room's chat off or on | | | yes | yes |
+| create, list and revoke invites | | | yes | yes |
+| hand ownership over, delete the channel | | | | yes |
+| leave the channel | yes | yes | yes | no (hand ownership over or delete it first) |
+
+A mute holds until a manager lifts it; a time-out ends on its own. Both are enforced by
+LiveKit as well as the API: voice tokens leave out the microphone (mute) or publishing
+altogether (time-out), and the person's live call gets the same permissions at once.
+
+Site admins run the instance: on the Admin page (web `/admin`, from the profile menu)
+they see every account, make others admins or step down (never the last one), make a
+one-time sign-in link for someone locked out, and remove an account. The first account
+of an instance is its admin; `pnpm make-admin <email or nickname>` on the server is the
+way back if no admin can sign in. Removing an account hands each channel it owned to the
+highest-ranked, longest-standing member left, and deletes a channel nobody else is in.
 
 Sign-up only happens through an invite, and every invite belongs to a channel:
 joining with it as a new user (nickname, email and password) creates the
@@ -88,7 +101,7 @@ channel. Any signed-in user can create a channel and becomes its owner.
 
 All routes are under `/api`. JSON in and out. Auth is an httpOnly, Secure,
 SameSite=Lax cookie named `ts_session` (opaque random token; only its hash is
-stored). "member", "admin" and "owner" below mean that role or higher in the
+stored). "member", "manager", "admin" and "owner" below mean that role or higher in the
 channel concerned; anyone else gets `404` for that channel and its rooms, as if
 they did not exist.
 
@@ -104,7 +117,7 @@ they did not exist.
 | `POST /api/auth/verify-email` | none | `{ token }` → confirms the email the link was sent to |
 | `POST /api/auth/sign-in` | none | `{ token }` from a one-time sign-in link → sets the cookie for that link's user |
 | `POST /api/auth/logout` | user | ends the session |
-| `GET /api/me` | user | `{ user, account: { email, emailVerified, hasPassword } }` |
+| `GET /api/me` | user | `{ user, account: { email, emailVerified, hasPassword, siteAdmin } }` |
 | `PUT /api/me/email` | user | `{ email, currentPassword? }` → adds or changes the email, mails a confirmation link |
 | `POST /api/me/email/verify` | user | mails the confirmation link again |
 | `PUT /api/me/password` | user | `{ currentPassword?, newPassword }` → sets or changes the password, ends the account's other sessions |
@@ -115,8 +128,12 @@ they did not exist.
 | `PATCH /api/channels/:id` | admin | `{ name?, initials?, color? }` |
 | `DELETE /api/channels/:id` | owner | deletes the channel and everything in it |
 | `GET /api/channels/:id/members` | member | members with their role and online state |
-| `PATCH /api/channels/:id/members/:userId` | owner | `{ role }`: `admin` or `member`; `owner` hands ownership over |
-| `DELETE /api/channels/:id/members/:userId` | member / admin | yourself: leave; someone else: kick |
+| `PATCH /api/channels/:id/members/:userId` | admin | `{ role }`: `admin`, `manager` or `member` for someone ranked below you; `owner` (owner only) hands ownership over |
+| `POST /api/channels/:id/members/:userId/mute` | manager | `{ muted }` → closes or opens their mic in the channel's calls |
+| `POST /api/channels/:id/members/:userId/time-out` | manager | `{ minutes }`: 10, 60 or 1440; `null` ends it early |
+| `POST /api/channels/:id/members/:userId/stop-share` | manager | ends their screen share; 409 `not_in_call` |
+| `POST /api/channels/:id/members/:userId/move` | manager | `{ roomId }` → their app moves to that room's call; 409 `not_in_call` |
+| `DELETE /api/channels/:id/members/:userId` | member / manager | yourself: leave; someone ranked below you: kick |
 | `GET /api/channels/:id/invites` | admin | usable invites |
 | `POST /api/channels/:id/invites` | admin | `{ maxUses?, expiresInHours? }` → `{ code, url }` |
 | `DELETE /api/channels/:id/invites/:code` | admin | revokes an invite |
@@ -125,12 +142,17 @@ they did not exist.
 | `PATCH /api/rooms/:id` | admin | `{ name?, chatEnabled?, voiceEnabled?, position? }`; voice off ends the room's call |
 | `DELETE /api/rooms/:id` | admin | deletes the room and its messages, ends its call |
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | member | newest first, cursor paging |
-| `POST /api/rooms/:id/messages` | member | `{ body?, fileId? }` (body up to 4000 chars; at least one of the two); admin when the room's chat is off |
+| `POST /api/rooms/:id/messages` | member | `{ body?, fileId? }` (body up to 4000 chars; at least one of the two); manager when the room's chat is off; 403 `timed_out` |
+| `DELETE /api/messages/:id` | member / manager | your own message, or (manager and up) one by someone ranked below you; its image or voice message is deleted from storage too |
 | `GET /api/features` | user | `{ files, maxBytes: { image, audio } }`: whether images and voice messages are on |
 | `POST /api/rooms/:id/files?width=&height=&durationMs=` | member | raw bytes with their `Content-Type` (WebP, JPEG, PNG or GIF up to 8 MB; WebM, Ogg or MP4 audio up to 3 MB) → `201 { file }`; same chat rules as posting; 10 a minute per session; 503 `files_off`, 413, 415, 429 `daily_limit`, 507 `user_storage_full` or `storage_full` (limits in DEPLOYMENT.md) |
 | `GET /api/files/:id` | member | the file's bytes; a file not yet sent is visible only to its uploader; 300 a minute per session |
 | `POST /api/rooms/:id/typing` | member | 204; tells the channel's other members (`typing.started`); same chat rules as posting; 20 per 10 s |
 | `POST /api/rooms/:id/voice-token` | member | `{ token, url }` LiveKit JWT for that room, 6 h TTL; 403 `voice_disabled` in a chat-only room |
+| `GET /api/admin/users` | site admin | every account: nickname, email, confirmed, joined, admin, channel count, online |
+| `PATCH /api/admin/users/:id` | site admin | `{ siteAdmin }`; 409 `last_admin` |
+| `POST /api/admin/users/:id/sign-in-link` | site admin | `{ url, expiresAt }`: one use, 15 minutes |
+| `DELETE /api/admin/users/:id` | site admin | removes the account (not your own) and its messages |
 | `POST /api/livekit/webhook` | LiveKit signature | participant joined/left → updates voice presence |
 | `GET /api/ws` (WebSocket) | user cookie | server → client events below |
 
@@ -143,6 +165,8 @@ current members, looked up when the event is sent:
 - `message.created`, `message.updated`, `message.deleted`
 - `typing.started` (`{ roomId, userId }`, not to the one typing; clients let it lapse after about 6 s)
 - `voice.joined`, `voice.left` (`{ channelId, roomId, userId }`)
+- `voice.moved`, `share.stopped` (`{ channelId, roomId, by }`, to the moderated person only)
+- `account.updated` (`{ siteAdmin }`, to the user's own sockets)
 - `dock.updated` (to the user's own sockets)
 - `user.updated`, `presence.online`, `presence.offline` (to the user and
   everyone who shares a channel with them)
@@ -164,7 +188,7 @@ These fill in details the table above leaves open.
     from the first two words of the name ("Game night" → "GN") unless set
     explicitly (`customInitials: true`). No emoji or symbols.
   - `MyChannel`: `Channel & { role }`, role `owner`, `admin` or `member`.
-  - `Member`: `User & { role, joinedAt, online }`.
+  - `Member`: `User & { role, joinedAt, voiceMuted, timedOutUntil, online }` (`timedOutUntil` is null unless a time-out is running).
   - `Room`: `{ id, channelId, name, position, chatEnabled, voiceEnabled, createdAt, voice: [userId] }`.
   - `Message`: `{ id, roomId, authorId, body, createdAt, editedAt, file }`
     (`editedAt` is `null` until edited; `file` is `null` or a `FileInfo`).

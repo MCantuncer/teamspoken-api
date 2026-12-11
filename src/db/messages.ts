@@ -78,3 +78,12 @@ export function listMessages(
   }
   return { messages: page.map((row) => toMessage(row, files.get(row.id))), hasMore }
 }
+
+export function getMessage(db: Db, id: string): Message | undefined {
+  const row = db.prepare<[string], MessageRow>('SELECT * FROM messages WHERE id = ?').get(id)
+  return row && toMessage(row)
+}
+
+export function deleteMessage(db: Db, id: string): boolean {
+  return db.prepare('DELETE FROM messages WHERE id = ?').run(id).changes === 1
+}

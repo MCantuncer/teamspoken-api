@@ -28,6 +28,12 @@ export type ServerEvent =
   | { type: 'typing.started'; data: { roomId: string; userId: string } }
   | { type: 'voice.joined'; data: { channelId: string; roomId: string; userId: string } }
   | { type: 'voice.left'; data: { channelId: string; roomId: string; userId: string } }
+  /** To the moved person only: a manager moved them to another room's call; their app follows. */
+  | { type: 'voice.moved'; data: { channelId: string; roomId: string; by: string } }
+  /** To the sharer only: a manager stopped their screen share; their app ends it. */
+  | { type: 'share.stopped'; data: { channelId: string; roomId: string; by: string } }
   | { type: 'user.updated'; data: User }
+  /** To the account's own sockets: a site admin made them one, or took it away. */
+  | { type: 'account.updated'; data: { siteAdmin: boolean } }
   | { type: 'presence.online'; data: { userId: string } }
   | { type: 'presence.offline'; data: { userId: string } }

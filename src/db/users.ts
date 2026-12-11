@@ -68,6 +68,10 @@ export function createUser(db: Db, input: { nickname: string; color: string }): 
     `INSERT INTO users (id, nickname, nickname_key, color, created_at)
      VALUES (@id, @nickname, @key, @color, @created_at)`,
   ).run({ ...row, key: nicknameKey(row.nickname) })
+  // The first account of an instance (or the first after every admin is gone) runs it.
+  db.prepare(
+    'UPDATE users SET site_admin = 1 WHERE id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE site_admin = 1)',
+  ).run(row.id)
   return toUser(row)
 }
 
@@ -120,18 +124,27 @@ export function findLogin(db: Db, email: string) {
   }
 }
 
-/** The account's login: its email (null before it has one), whether it is confirmed, whether there is a password. */
+/**
+ * The account's login: its email (null before it has one), whether it is confirmed, whether there is
+ * a password; and whether it is a site admin.
+ */
 export function getAccount(db: Db, userId: string) {
   const row = db
     .prepare<
       [string],
-      { email: string | null; email_verified_at: number | null; password_hash: string | null }
-    >('SELECT email, email_verified_at, password_hash FROM users WHERE id = ?')
+      {
+        email: string | null
+        email_verified_at: number | null
+        password_hash: string | null
+        site_admin: number
+      }
+    >('SELECT email, email_verified_at, password_hash, site_admin FROM users WHERE id = ?')
     .get(userId)
   return {
     email: row?.email ?? null,
     emailVerified: row?.email_verified_at != null,
     hasPassword: Boolean(row?.password_hash),
+    siteAdmin: row?.site_admin === 1,
   }
 }
 
@@ -188,4 +201,78 @@ export function recordFailedLogin(db: Db, userId: string) {
 
 export function clearFailedLogins(db: Db, userId: string) {
   db.prepare('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?').run(userId)
+}
+
+// Site admins
+
+export function isSiteAdmin(db: Db, userId: string): boolean {
+  return (
+    db
+      .prepare<[string], { site_admin: number }>('SELECT site_admin FROM users WHERE id = ?')
+      .get(userId)?.site_admin === 1
+  )
+}
+
+export function countSiteAdmins(db: Db): number {
+  return (
+    db.prepare<[], { n: number }>('SELECT count(*) AS n FROM users WHERE site_admin = 1').get()
+      ?.n ?? 0
+  )
+}
+
+export function setSiteAdmin(db: Db, userId: string, admin: boolean) {
+  db.prepare('UPDATE users SET site_admin = ? WHERE id = ?').run(admin ? 1 : 0, userId)
+}
+
+/** Everyone, as the Admin page lists them. */
+export type AdminUser = User & {
+  email: string | null
+  emailVerified: boolean
+  siteAdmin: boolean
+  channels: number
+}
+
+type AdminUserRow = UserRow & {
+  email: string | null
+  email_verified_at: number | null
+  site_admin: number
+  channels: number
+}
+
+const toAdminUser = (row: AdminUserRow): AdminUser => ({
+  ...toUser(row),
+  email: row.email,
+  emailVerified: row.email_verified_at !== null,
+  siteAdmin: row.site_admin === 1,
+  channels: row.channels,
+})
+
+const ADMIN_USER_SELECT = `SELECT u.*,
+  (SELECT count(*) FROM channel_members m WHERE m.user_id = u.id) AS channels
+  FROM users u`
+
+/** Every account, oldest first. */
+export function listAdminUsers(db: Db): AdminUser[] {
+  return db
+    .prepare<[], AdminUserRow>(`${ADMIN_USER_SELECT} ORDER BY u.created_at, u.id`)
+    .all()
+    .map(toAdminUser)
+}
+
+export function getAdminUser(db: Db, userId: string): AdminUser | undefined {
+  const row = db.prepare<[string], AdminUserRow>(`${ADMIN_USER_SELECT} WHERE u.id = ?`).get(userId)
+  return row && toAdminUser(row)
+}
+
+/** The account with this email or, failing that, this nickname. */
+export function findUserByEmailOrNickname(db: Db, value: string): User | undefined {
+  const row = db
+    .prepare<[string], UserRow>('SELECT * FROM users WHERE email_key = ?')
+    .get(emailKey(value))
+  return row ? toUser(row) : findUserByNickname(db, value)
+}
+
+/** Deletes the account; its sessions, links, memberships and messages go with it (cascade). */
+export function deleteUser(db: Db, userId: string): boolean {
+  return db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes === 1
 }

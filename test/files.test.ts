@@ -171,6 +171,60 @@ test('files go with their room, and unsent ones are swept; no storage means no u
   assert.equal(refused.json().error.code, 'files_off')
 })
 
+test('a deleted message takes its file with it; a timed-out member cannot upload', async (t) => {
+  const db = openDatabase(':memory:')
+  const store = memoryStore()
+  const app = await buildApp({ config: testConfig, db, logger: false, files: store })
+  t.after(() => app.close())
+  const ownerCode =
+    db.prepare<[], { code: string }>('SELECT code FROM invites WHERE created_by IS NULL').get()
+      ?.code ?? ''
+  const owner = await join(app, ownerCode, 'Owner')
+  const channelId = owner.channel.id as string
+  const member = await join(app, await invite(app, owner.session, channelId), 'Member')
+  const roomId = await loungeId(app as never, owner.session, channelId)
+
+  const file = (await upload(app as never, member.session, roomId, WEBP, 'image/webp')).json().file
+  const message = (
+    await call(app, member.session, 'POST', `/api/rooms/${roomId}/messages`, { fileId: file.id })
+  ).json().message
+  assert.equal(store.keys().length, 1)
+  const removed = await call(app, owner.session, 'DELETE', `/api/messages/${message.id}`)
+  assert.equal(removed.statusCode, 200)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(store.keys(), [])
+  assert.equal((await call(app, owner.session, 'GET', `/api/files/${file.id}`)).statusCode, 404)
+
+  await call(
+    app,
+    owner.session,
+    'POST',
+    `/api/channels/${channelId}/members/${member.user.id}/time-out`,
+    {
+      minutes: 10,
+    },
+  )
+  const refused = await upload(app as never, member.session, roomId, WEBP, 'image/webp')
+  assert.equal(refused.statusCode, 403)
+  assert.equal(refused.json().error.code, 'timed_out')
+
+  // Removing the account takes its uploads from storage too.
+  await call(
+    app,
+    owner.session,
+    'POST',
+    `/api/channels/${channelId}/members/${member.user.id}/time-out`,
+    {
+      minutes: null,
+    },
+  )
+  await upload(app as never, member.session, roomId, WEBP, 'image/webp')
+  assert.equal(store.keys().length, 1)
+  await call(app, owner.session, 'DELETE', `/api/admin/users/${member.user.id}`)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(store.keys(), [])
+})
+
 test('daily and per-person limits refuse an upload before it reaches storage', async (t) => {
   const app = await setup(t, { FILES_DAILY_UPLOADS: 3, FILES_USER_MAX_MB: 1 })
   const { owner, member } = await ownerAndMember(app)

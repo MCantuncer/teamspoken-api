@@ -1,3 +1,4 @@
+import type { TimeOutTimers } from './channels/moderation.ts'
 import type { Config } from './config.ts'
 import type { Db } from './db/database.ts'
 import type { User } from './db/users.ts'
@@ -13,6 +14,7 @@ declare module 'fastify' {
     hub: Hub
     voice: VoicePresence
     mailer: Mailer
+    timeOuts: TimeOutTimers
     /** Object storage for images and voice messages; null when it is not set up. */
     files: FileStore | null
   }

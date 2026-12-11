@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { atLeast, currentUser, requireUser, roomAccess } from '../auth/guards.ts'
+import { currentUser, requireUser, roomAccess } from '../auth/guards.ts'
 import { SESSION_COOKIE } from '../auth/session.ts'
+import { checkCanWrite } from '../channels/moderation.ts'
 import {
   countUpload,
   createFile,
@@ -76,9 +77,7 @@ export async function fileRoutes(app: FastifyInstance) {
         )
       const user = currentUser(request)
       const { room, role } = roomAccess(request, parse(roomParams, request.params).id)
-      if (!room.chatEnabled && !atLeast(role, 'admin')) {
-        throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
-      }
+      checkCanWrite(app.db, room, role, user.id)
       const mime = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ?? ''
       if (!isMime(mime))
         throw new AppError(415, 'unsupported_media_type', 'Only images and voice recordings')

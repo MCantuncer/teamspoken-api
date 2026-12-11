@@ -39,6 +39,7 @@ test('002 turns the friend group into one channel and keeps everything', async (
     '005_files.sql',
     '006_email_logins.sql',
     '007_upload_quota.sql',
+    '008_roles_and_moderation.sql',
   ])
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1, 'foreign keys back on')
   assert.deepEqual(db.pragma('foreign_key_check'), [])
@@ -114,10 +115,13 @@ test('a channel has at most one owner', async (t) => {
     INSERT INTO users (id, nickname, nickname_key, color, created_at) VALUES ('u1', 'Alice', 'alice', '#111111', 1000);
     INSERT INTO users (id, nickname, nickname_key, color, created_at) VALUES ('u2', 'Bob', 'bob', '#222222', 1000);
     INSERT INTO channels VALUES ('c1', 'C', NULL, '#333333', 1000);
-    INSERT INTO channel_members VALUES ('c1', 'u1', 'owner', 0, 1000);
+    INSERT INTO channel_members (channel_id, user_id, role, position, joined_at) VALUES ('c1', 'u1', 'owner', 0, 1000);
   `)
   assert.throws(
-    () => db.exec("INSERT INTO channel_members VALUES ('c1', 'u2', 'owner', 0, 1000)"),
+    () =>
+      db.exec(
+        "INSERT INTO channel_members (channel_id, user_id, role, position, joined_at) VALUES ('c1', 'u2', 'owner', 0, 1000)",
+      ),
     /UNIQUE/,
   )
 })

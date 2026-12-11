@@ -3,7 +3,7 @@ import { newId, toIso } from './ids.ts'
 import { createRoom } from './rooms.ts'
 import { toUser, type User, type UserRow } from './users.ts'
 
-export type ChannelRole = 'owner' | 'admin' | 'member'
+export type ChannelRole = 'owner' | 'admin' | 'manager' | 'member'
 
 export type Channel = {
   id: string
@@ -19,7 +19,16 @@ export type Channel = {
 /** A channel as seen by one of its members: their role in it. */
 export type MyChannel = Channel & { role: ChannelRole }
 
-export type ChannelMember = User & { role: ChannelRole; joinedAt: string }
+/**
+ * `voiceMuted`: a manager closed their mic in this channel's calls. `timedOutUntil`: they may only
+ * read and listen until then (null when not timed out, or no longer).
+ */
+export type ChannelMember = User & {
+  role: ChannelRole
+  joinedAt: string
+  voiceMuted: boolean
+  timedOutUntil: string | null
+}
 
 type ChannelRow = {
   id: string
@@ -146,15 +155,25 @@ export function countMembers(db: Db, channelId: string): number {
   )
 }
 
-type MemberRow = UserRow & { member_role: ChannelRole; joined_at: number }
+type MemberRow = UserRow & {
+  member_role: ChannelRole
+  joined_at: number
+  voice_muted: number
+  timed_out_until: number | null
+}
 
-const MEMBER_SELECT = `SELECT u.*, m.role AS member_role, m.joined_at FROM channel_members m
-  JOIN users u ON u.id = m.user_id`
+const MEMBER_SELECT = `SELECT u.*, m.role AS member_role, m.joined_at, m.voice_muted, m.timed_out_until
+  FROM channel_members m JOIN users u ON u.id = m.user_id`
 
 const toMember = (row: MemberRow): ChannelMember => ({
   ...toUser(row),
   role: row.member_role,
   joinedAt: toIso(row.joined_at),
+  voiceMuted: row.voice_muted === 1,
+  timedOutUntil:
+    row.timed_out_until !== null && row.timed_out_until > Date.now()
+      ? toIso(row.timed_out_until)
+      : null,
 })
 
 export function listMembers(db: Db, channelId: string): ChannelMember[] {
@@ -217,6 +236,56 @@ export function setRole(db: Db, channelId: string, userId: string, role: Channel
     channelId,
     userId,
   )
+}
+
+/** Closes or opens the member's mic in the channel's calls. */
+export function setVoiceMuted(db: Db, channelId: string, userId: string, muted: boolean) {
+  db.prepare('UPDATE channel_members SET voice_muted = ? WHERE channel_id = ? AND user_id = ?').run(
+    muted ? 1 : 0,
+    channelId,
+    userId,
+  )
+}
+
+/** Read and listen only until `until` (ms); null ends a time-out. */
+export function setTimedOutUntil(db: Db, channelId: string, userId: string, until: number | null) {
+  db.prepare(
+    'UPDATE channel_members SET timed_out_until = ? WHERE channel_id = ? AND user_id = ?',
+  ).run(until, channelId, userId)
+}
+
+/** The channels where the user is the owner. */
+export function ownedChannelIds(db: Db, userId: string): string[] {
+  return db
+    .prepare<[string], { channel_id: string }>(
+      "SELECT channel_id FROM channel_members WHERE user_id = ? AND role = 'owner'",
+    )
+    .all(userId)
+    .map((row) => row.channel_id)
+}
+
+/** The user's channel ids, in no particular order. */
+export function channelIdsOf(db: Db, userId: string): string[] {
+  return db
+    .prepare<[string], { channel_id: string }>(
+      'SELECT channel_id FROM channel_members WHERE user_id = ?',
+    )
+    .all(userId)
+    .map((row) => row.channel_id)
+}
+
+/**
+ * Who takes a channel over when its owner's account goes: the highest role, then the longest
+ * there. Undefined when nobody else is in it.
+ */
+export function successorOf(db: Db, channelId: string, ownerId: string): string | undefined {
+  return db
+    .prepare<[string, string], { user_id: string }>(
+      `SELECT user_id FROM channel_members WHERE channel_id = ? AND user_id != ?
+       ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END, joined_at, user_id
+       LIMIT 1`,
+    )
+    .get(channelId, ownerId)?.user_id
 }
 
 export function removeMember(db: Db, channelId: string, userId: string): boolean {
