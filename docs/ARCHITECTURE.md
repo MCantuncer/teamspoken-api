@@ -1,7 +1,6 @@
 # TeamSpoken architecture
 
-A private, invite-only voice, video, screen share and text platform for small
-groups of friends, used from a web browser. One instance hosts any number of
+A voice, video, screen share and text platform for small groups of friends, used from a web browser. One instance hosts any number of
 channels (one per friend group); a user can be in several.
 
 Priorities, in order:
@@ -77,12 +76,14 @@ Roles, per channel:
 | delete the channel | | | yes |
 | leave the channel | yes | yes | no (hand ownership over or delete it first) |
 
-Sign-up only happens through an invite, and every invite belongs to a channel:
-joining with it as a new user (nickname, email and password) creates the
-account and makes it a member of that channel. After that, email and password
+Anyone can sign up (nickname, email and password) and starts in no channel.
+Every invite belongs to a channel: joining with it as a new user creates the
+account and makes it a member of that channel in one step. After that, email and password
 log in from any device; the nickname is only the name people see and can
 change at any time. A signed-in user who opens another channel's invite just joins that
-channel. Any signed-in user can create a channel and becomes its owner.
+channel. Any signed-in user with a confirmed email can create a channel and
+becomes its owner; invites need no confirmed email, since the person who sent
+one vouches for whoever uses it.
 
 ## API (v1)
 
@@ -96,6 +97,7 @@ they did not exist.
 |---|---|---|
 | `GET /api/health` | none | liveness check |
 | `GET /api/invites/:code` | none | is this invite valid? returns `{ valid, channel }` with the channel's name |
+| `POST /api/auth/sign-up` | none | `{ nickname, email, password }` → mails a confirmation link, creates the user in no channel, sets the cookie |
 | `POST /api/auth/join` | none | `{ code, nickname, email, password }` → mails a confirmation link, creates the user, joins the invite's channel, sets the cookie |
 | `POST /api/invites/:code/accept` | user | joins the invite's channel with the current account |
 | `POST /api/auth/login` | none | `{ email, password }` → sets the cookie |
@@ -111,7 +113,7 @@ they did not exist.
 | `PATCH /api/me` | user | `{ nickname?, color? }` |
 | `PUT /api/me/channels/order` | user | `{ channelIds }` → reorders my dock |
 | `GET /api/channels` | user | my channels with my role, in my dock order |
-| `POST /api/channels` | user | `{ name, initials?, color? }` → new channel (with a Lounge room) that I own |
+| `POST /api/channels` | user, confirmed email | `{ name, initials?, color? }` → new channel (with a Lounge room) that I own; `403 email_unconfirmed` before the email is confirmed |
 | `PATCH /api/channels/:id` | admin | `{ name?, initials?, color? }` |
 | `DELETE /api/channels/:id` | owner | deletes the channel and everything in it |
 | `GET /api/channels/:id/members` | member | members with their role and online state |
@@ -176,6 +178,10 @@ These fill in details the table above leaves open.
   - `GET /api/health` → `{ ok: true }`.
   - `GET /api/invites/:code` → `{ valid: true, channel: { name, initials, color } }`
     or `{ valid: false, channel: null }` (expired, used up, revoked or unknown).
+  - `POST /api/auth/sign-up` → `201 { user }`; `409 nickname_taken` /
+    `email_taken`; at most 5 per address an hour, and `SIGN_UPS_PER_DAY`
+    new accounts (invites included) in any 24 hours, past which
+    `429 sign_ups_full`; `SIGN_UPS_PER_DAY=0` closes it (`403 sign_up_closed`).
   - `POST /api/auth/join` → `201 { user, channel: MyChannel }`.
   - `POST /api/invites/:code/accept` → `201 { channel: MyChannel }` when
     joined; `200 { channel }` if already a member (no use is consumed);
@@ -343,7 +349,10 @@ web traffic out.
 
 ## Security
 
-- Invite-only sign-up; invites belong to one channel and can expire, have a use
+- Open sign-up is limited per address (5 an hour) and per server
+  (`SIGN_UPS_PER_DAY`, 50 by default, 0 to close it). A new account can only
+  create a channel (and so upload files or start calls of its own) once its
+  email is confirmed. Invites belong to one channel and can expire, have a use
   limit and be revoked.
 - Channel data (rooms, messages, members, voice tokens, events) is only served
   to that channel's members; others get 404.

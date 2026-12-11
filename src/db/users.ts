@@ -50,6 +50,15 @@ export function countUsers(db: Db): number {
   return db.prepare<[], { n: number }>('SELECT count(*) AS n FROM users').get()?.n ?? 0
 }
 
+/** Accounts made at or after `since` (ms). */
+export function countUsersSince(db: Db, since: number): number {
+  return (
+    db
+      .prepare<[number], { n: number }>('SELECT count(*) AS n FROM users WHERE created_at >= ?')
+      .get(since)?.n ?? 0
+  )
+}
+
 export function isNicknameTaken(db: Db, nickname: string, exceptUserId?: string): boolean {
   const row = db
     .prepare<[string], { id: string }>('SELECT id FROM users WHERE nickname_key = ?')

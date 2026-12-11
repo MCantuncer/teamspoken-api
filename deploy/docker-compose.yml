@@ -61,6 +61,7 @@ services:
       FILES_USER_MAX_MB: ${FILES_USER_MAX_MB:-500}
       FILES_DAILY_UPLOADS: ${FILES_DAILY_UPLOADS:-100}
       FILES_DAILY_MB: ${FILES_DAILY_MB:-100}
+      SIGN_UPS_PER_DAY: ${SIGN_UPS_PER_DAY:-50}
     ports:
       - "127.0.0.1:3000:3000"
     volumes:

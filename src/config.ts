@@ -40,6 +40,11 @@ const configSchema = z.object({
   /** One person's uploads per day (UTC), at most: files, and MB. Refused uploads do not count. */
   FILES_DAILY_UPLOADS: z.coerce.number().int().min(1).default(100),
   FILES_DAILY_MB: z.coerce.number().int().min(1).default(100),
+  /**
+   * New accounts through open sign-up, at most, in any 24 hours (all accounts count, invites too).
+   * Each one sends a confirmation email (Resend's free plan: 100 a day). 0 closes open sign-up.
+   */
+  SIGN_UPS_PER_DAY: z.coerce.number().int().min(0).default(50),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 })
 

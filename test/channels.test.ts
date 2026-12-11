@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { bootstrap } from '../src/db/bootstrap.ts'
 import {
   call,
+  confirmEmail,
   createChannel,
   invite,
   join,
@@ -51,10 +52,15 @@ test('channels list my channels with my role', async (t) => {
   )
 })
 
-test('any user can create a channel and owns it; it starts with a Lounge', async (t) => {
+test('any user with a confirmed email can create a channel and owns it; it starts with a Lounge', async (t) => {
   const app = await setup(t)
   const { member } = await ownerAndMember(app)
 
+  const early = await call(app, member.session, 'POST', '/api/channels', { name: 'Game night' })
+  assert.equal(early.statusCode, 403)
+  assert.equal(early.json().error.code, 'email_unconfirmed')
+
+  confirmEmail(app, member.session)
   const res = await call(app, member.session, 'POST', '/api/channels', { name: ' Game night ' })
   assert.equal(res.statusCode, 201)
   const { channel } = res.json()

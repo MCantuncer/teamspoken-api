@@ -19,6 +19,7 @@ import { deleteOtherSessions, deleteSession } from '../db/sessions.ts'
 import { consumeSignInLink } from '../db/signInLinks.ts'
 import {
   clearFailedLogins,
+  countUsersSince,
   createUser,
   emailKey,
   findLogin,
@@ -41,6 +42,12 @@ const joinBody = z.object({
   password: passwordSchema,
 })
 
+const signUpBody = z.object({
+  nickname: nicknameSchema,
+  email: emailSchema,
+  password: passwordSchema,
+})
+
 const loginBody = z.object({
   email: z.string().min(1).max(254),
   password: z.string().min(1).max(1024),
@@ -52,6 +59,11 @@ const resetBody = z.object({ token: z.string().min(1).max(128), password: passwo
 
 /** Per address, on every route here that a stranger can reach. */
 const LIMIT = { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } }
+
+/** New accounts, per address: enough for a household sharing one connection, not for a script. */
+const SIGN_UP_LIMIT = { config: { rateLimit: { max: 5, timeWindow: '1 hour' } } }
+
+const DAY_MS = 24 * 60 * 60 * 1000
 
 export async function authRoutes(app: FastifyInstance) {
   const { db, config } = app
@@ -87,6 +99,49 @@ export async function authRoutes(app: FastifyInstance) {
     announceJoin(app, channel.id, user.id)
     app.log.info({ userId: user.id, channelId: channel.id, role: channel.role }, 'user joined')
     return reply.code(201).send({ user, channel })
+  })
+
+  /**
+   * Open sign-up: an account with no channel yet. It joins channels with invites, and can
+   * create its own once its email is confirmed. Besides the per-address limit, the whole server
+   * takes at most SIGN_UPS_PER_DAY new accounts a day, so a flood cannot spend the day's emails;
+   * SIGN_UPS_PER_DAY=0 closes sign-up and leaves invites as the only way in.
+   */
+  app.post('/auth/sign-up', SIGN_UP_LIMIT, async (request, reply) => {
+    if (config.SIGN_UPS_PER_DAY === 0) {
+      throw new AppError(
+        403,
+        'sign_up_closed',
+        'Sign-up is closed. Ask a friend for an invite link.',
+      )
+    }
+    const { nickname, email, password } = parse(signUpBody, request.body)
+    const passwordHash = await hashPassword(password)
+
+    const user = db.transaction(() => {
+      if (countUsersSince(db, Date.now() - DAY_MS) >= config.SIGN_UPS_PER_DAY) {
+        throw new AppError(
+          429,
+          'sign_ups_full',
+          'Speik has taken all the new accounts it can today. Try again tomorrow, or ask a friend for an invite link.',
+        )
+      }
+      if (isNicknameTaken(db, nickname)) {
+        throw conflict('nickname_taken', 'That nickname is already taken')
+      }
+      if (isEmailTaken(db, email)) {
+        throw conflict('email_taken', 'That email already has an account')
+      }
+      const user = createUser(db, { nickname, color: randomAvatarColor() })
+      setEmail(db, user.id, email)
+      setPasswordHash(db, user.id, passwordHash)
+      return user
+    })()
+
+    startSession(db, config, reply, user.id)
+    sendVerification(app, user, email)
+    app.log.info({ userId: user.id }, 'user signed up')
+    return reply.code(201).send({ user })
   })
 
   /**
