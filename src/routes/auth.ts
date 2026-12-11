@@ -26,7 +26,6 @@ import {
   getAccount,
   getUser,
   isEmailTaken,
-  isNicknameTaken,
   markEmailVerified,
   recordFailedLogin,
   setEmail,
@@ -75,14 +74,11 @@ export async function authRoutes(app: FastifyInstance) {
     const passwordHash = await hashPassword(password)
 
     const { user, channel } = db.transaction(() => {
-      // Check the invite first so outsiders cannot probe nicknames or emails. Throwing rolls back.
+      // Check the invite first so outsiders cannot probe emails. Throwing rolls back.
       const channelId = consumeInvite(db, code)
       const channel = channelId && getChannel(db, channelId)
       if (!channel) {
         throw badRequest('invalid_invite', 'This invite is invalid, expired or used up')
-      }
-      if (isNicknameTaken(db, nickname)) {
-        throw conflict('nickname_taken', 'That nickname is already taken')
       }
       if (isEmailTaken(db, email)) {
         throw conflict('email_taken', 'That email already has an account')
@@ -125,9 +121,6 @@ export async function authRoutes(app: FastifyInstance) {
           'sign_ups_full',
           'Speik has taken all the new accounts it can today. Try again tomorrow, or ask a friend for an invite link.',
         )
-      }
-      if (isNicknameTaken(db, nickname)) {
-        throw conflict('nickname_taken', 'That nickname is already taken')
       }
       if (isEmailTaken(db, email)) {
         throw conflict('email_taken', 'That email already has an account')

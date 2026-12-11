@@ -78,24 +78,34 @@ test('join rejects an unknown invite', async (t) => {
   assert.equal(res.json().error.code, 'invalid_invite')
 })
 
-test('join rejects a duplicate nickname case-insensitively, without using the invite', async (t) => {
+test('two people can share a nickname; a taken email does not use the invite', async (t) => {
   const app = await setup(t)
-  const { owner } = await ownerAndMember(app)
+  const { owner, member } = await ownerAndMember(app)
   const res = await call(app, owner.session, 'POST', `/api/channels/${app.channelId}/invites`, {
     maxUses: 1,
   })
   const { code } = res.json()
+  const memberEmail = app.db
+    .prepare('SELECT email FROM users WHERE id = ?')
+    .pluck()
+    .get(member.user.id) as string
   const dup = await app.inject({
     method: 'POST',
     url: '/api/auth/join',
-    payload: { code, nickname: 'mEmBeR', email: newEmail(), password: PASSWORD },
+    payload: { code, nickname: 'Carol', email: memberEmail.toUpperCase(), password: PASSWORD },
   })
   assert.equal(dup.statusCode, 409)
-  assert.equal(dup.json().error.code, 'nickname_taken')
-  // The failed attempt did not consume the single use.
-  const ok = await join(app, code, 'Carol')
-  assert.equal(ok.res.statusCode, 201)
-  assert.equal(ok.channel.role, 'member')
+  assert.equal(dup.json().error.code, 'email_taken')
+  // The failed attempt did not consume the single use, and "Member" is free to take again.
+  const twin = await join(app, code, 'Member')
+  assert.equal(twin.res.statusCode, 201)
+  assert.equal(twin.channel.role, 'member')
+  assert.notEqual(twin.user.id, member.user.id)
+
+  // Renaming to someone else's nickname is fine too.
+  const renamed = await call(app, owner.session, 'PATCH', '/api/me', { nickname: 'member' })
+  assert.equal(renamed.statusCode, 200)
+  assert.equal(renamed.json().user.nickname, 'member')
 })
 
 test('join validates nickname length', async (t) => {
@@ -262,13 +272,14 @@ test('me and patch me', async (t) => {
   assert.equal(patched.json().user.nickname, 'Boss')
   assert.equal(patched.json().user.color, '#abcdef')
 
-  const taken = await app.inject({
+  // Someone else's nickname is fine: nicknames are not unique.
+  const shared = await app.inject({
     method: 'PATCH',
     url: '/api/me',
     ...as(owner.session),
     payload: { nickname: 'MEMBER' },
   })
-  assert.equal(taken.statusCode, 409)
+  assert.equal(shared.statusCode, 200)
 
   const badColor = await app.inject({
     method: 'PATCH',

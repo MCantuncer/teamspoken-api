@@ -10,7 +10,6 @@ import {
   getAccount,
   getPasswordHash,
   isEmailTaken,
-  isNicknameTaken,
   setEmail,
   setPasswordHash,
   updateUser,
@@ -112,12 +111,8 @@ export async function meRoutes(app: FastifyInstance) {
   app.patch('/me', async (request) => {
     const me = currentUser(request)
     const patch = parse(patchMeBody, request.body)
-    const user = db.transaction(() => {
-      if (patch.nickname !== undefined && isNicknameTaken(db, patch.nickname, me.id)) {
-        throw conflict('nickname_taken', 'That nickname is already taken')
-      }
-      return updateUser(db, me.id, patch)
-    })()
+    // Nicknames are only what people see: two people may share one.
+    const user = updateUser(db, me.id, patch)
     if (!user) throw unauthorized()
     app.hub.toContacts(user.id, { type: 'user.updated', data: user })
     return { user }
