@@ -122,6 +122,38 @@ export function takeUnsentFiles(db: Db, olderThanMs: number): string[] {
 }
 
 /** Bytes stored in all, for the cap. */
+/** Bytes a person has stored now (sent, or uploaded in the last hour and not sent yet). */
+export function userFileBytes(db: Db, userId: string): number {
+  return (
+    db
+      .prepare<[string], { total: number | null }>(
+        'SELECT sum(size) AS total FROM files WHERE uploader_id = ?',
+      )
+      .get(userId)?.total ?? 0
+  )
+}
+
+const today = () => new Date().toISOString().slice(0, 10)
+
+/** What a person has uploaded today (UTC), whether or not it was sent or kept. */
+export function uploadsToday(db: Db, userId: string): { files: number; bytes: number } {
+  return (
+    db
+      .prepare<[string, string], { files: number; bytes: number }>(
+        'SELECT files, bytes FROM upload_days WHERE user_id = ? AND day = ?',
+      )
+      .get(userId, today()) ?? { files: 0, bytes: 0 }
+  )
+}
+
+/** Counts one upload against today's limits. */
+export function countUpload(db: Db, userId: string, bytes: number) {
+  db.prepare(
+    `INSERT INTO upload_days (user_id, day, files, bytes) VALUES (?, ?, 1, ?)
+     ON CONFLICT (user_id, day) DO UPDATE SET files = files + 1, bytes = bytes + excluded.bytes`,
+  ).run(userId, today(), bytes)
+}
+
 export function totalFileBytes(db: Db): number {
   return (
     db.prepare<[], { total: number | null }>('SELECT sum(size) AS total FROM files').get()?.total ??

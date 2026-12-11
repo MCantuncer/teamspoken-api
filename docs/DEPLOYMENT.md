@@ -254,8 +254,23 @@ server. Until it is set up, the attach and record buttons stay hidden.
 
 4. `docker compose up -d api` to restart the API with them.
 
-Uploads stop once stored files reach `FILES_MAX_TOTAL_MB` (9000 by default,
-under R2's free 10 GB). The nightly backup covers the database, not the bucket:
+Limits keep the bucket inside R2's free tier (10 GB stored, a million uploads
+and ten million reads a month) even if an account is misused. Every one is
+checked before the API talks to R2, so a refused upload costs nothing:
+
+| Limit | Default | Setting |
+|---|---|---|
+| Size of one image / voice message | 8 MB / 3 MB | |
+| Uploads per person per minute | 10 | |
+| Uploads per person per day (UTC) | 100 files and 100 MB | `FILES_DAILY_UPLOADS`, `FILES_DAILY_MB` |
+| Stored files per person | 500 MB | `FILES_USER_MAX_MB` |
+| Stored files in all | 9000 MB | `FILES_MAX_TOTAL_MB` |
+| File reads per person per minute | 300 | |
+
+Files uploaded but never sent are deleted after an hour, and deleting a room
+or channel deletes its files. Cloudflare has no spending cap for R2, so also
+turn on a billing notification in the Cloudflare dashboard as a second
+alarm. The nightly backup covers the database, not the bucket:
 R2 keeps the files itself.
 
 ## Logs

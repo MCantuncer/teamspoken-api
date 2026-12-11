@@ -1,8 +1,18 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { currentUser, requireUser, roomAccess } from '../auth/guards.ts'
+import { SESSION_COOKIE } from '../auth/session.ts'
 import { checkCanWrite } from '../channels/moderation.ts'
-import { createFile, deleteFileRow, getFile, toFileInfo, totalFileBytes } from '../db/files.ts'
+import {
+  countUpload,
+  createFile,
+  deleteFileRow,
+  getFile,
+  toFileInfo,
+  totalFileBytes,
+  uploadsToday,
+  userFileBytes,
+} from '../db/files.ts'
 import { getRoom } from '../db/rooms.ts'
 import { AppError, parse } from '../errors.ts'
 import { ALLOWED, isMime, MAX_BYTES, matchesType } from '../files/sniff.ts'
@@ -21,6 +31,13 @@ const uploadQuery = z.object({
     .optional(),
 })
 const LARGEST = Math.max(...Object.values(MAX_BYTES))
+const MB = 1024 * 1024
+
+/**
+ * Rate limits count per session, not per address: friends behind one home router do not share a
+ * limit, and one person cannot dodge it by changing networks. No session: per address.
+ */
+const perSession = (request: FastifyRequest) => request.cookies[SESSION_COOKIE] ?? request.ip
 
 /**
  * Images and voice messages. The browser sends the file's bytes as the body, with its type as
@@ -46,7 +63,10 @@ export async function fileRoutes(app: FastifyInstance) {
     '/rooms/:id/files',
     {
       bodyLimit: LARGEST,
-      config: { allowNonJson: true, rateLimit: { max: 10, timeWindow: '1 minute' } },
+      config: {
+        allowNonJson: true,
+        rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: perSession },
+      },
     },
     async (request, reply) => {
       if (!files)
@@ -74,7 +94,18 @@ export async function fileRoutes(app: FastifyInstance) {
       }
       if (!matchesType(body, mime))
         throw new AppError(415, 'unsupported_media_type', 'The file is not what its type says')
-      if (totalFileBytes(db) + body.byteLength > config.FILES_MAX_TOTAL_MB * 1024 * 1024) {
+      // Every limit is checked before anything reaches the bucket: a refused upload costs nothing.
+      const day = uploadsToday(db, user.id)
+      if (
+        day.files >= config.FILES_DAILY_UPLOADS ||
+        day.bytes + body.byteLength > config.FILES_DAILY_MB * MB
+      ) {
+        throw new AppError(429, 'daily_limit', 'You have sent all the files you can today')
+      }
+      if (userFileBytes(db, user.id) + body.byteLength > config.FILES_USER_MAX_MB * MB) {
+        throw new AppError(507, 'user_storage_full', 'You have no room left for more files')
+      }
+      if (totalFileBytes(db) + body.byteLength > config.FILES_MAX_TOTAL_MB * MB) {
         throw new AppError(507, 'storage_full', 'This server has no room for more files')
       }
       const query = parse(uploadQuery, request.query)
@@ -95,32 +126,38 @@ export async function fileRoutes(app: FastifyInstance) {
         request.log.error({ err: error }, 'file upload to storage failed')
         throw new AppError(502, 'storage_failed', 'The file could not be stored. Try again.')
       }
+      countUpload(db, user.id, body.byteLength)
       return reply.code(201).send({ file: toFileInfo(row) })
     },
   )
 
-  app.get('/files/:id', async (request, reply) => {
-    const file = getFile(db, parse(fileParams, request.params).id)
-    const room = file && getRoom(db, file.room_id)
-    if (!file || !room || !files) throw new AppError(404, 'not_found', 'File not found')
-    // Membership of the room's channel (404 otherwise), as for its messages.
-    roomAccess(request, room.id)
-    // An unsent file is its uploader's alone.
-    if (!file.message_id && file.uploader_id !== currentUser(request).id) {
-      throw new AppError(404, 'not_found', 'File not found')
-    }
-    const bytes = await files.get(file.key)
-    if (!bytes) throw new AppError(404, 'not_found', 'File not found')
-    return (
-      reply
-        .header('Content-Type', file.mime)
-        .header('Content-Length', String(bytes.byteLength))
-        .header('X-Content-Type-Options', 'nosniff')
-        .header('Content-Disposition', 'inline')
-        .header('Content-Security-Policy', "default-src 'none'; sandbox")
-        // A file never changes under its id; it is private to the people who can see the room.
-        .header('Cache-Control', 'private, max-age=31536000, immutable')
-        .send(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
-    )
-  })
+  // Each read is a request to the bucket; browsers keep a file once fetched, so this is plenty.
+  app.get(
+    '/files/:id',
+    { config: { rateLimit: { max: 300, timeWindow: '1 minute', keyGenerator: perSession } } },
+    async (request, reply) => {
+      const file = getFile(db, parse(fileParams, request.params).id)
+      const room = file && getRoom(db, file.room_id)
+      if (!file || !room || !files) throw new AppError(404, 'not_found', 'File not found')
+      // Membership of the room's channel (404 otherwise), as for its messages.
+      roomAccess(request, room.id)
+      // An unsent file is its uploader's alone.
+      if (!file.message_id && file.uploader_id !== currentUser(request).id) {
+        throw new AppError(404, 'not_found', 'File not found')
+      }
+      const bytes = await files.get(file.key)
+      if (!bytes) throw new AppError(404, 'not_found', 'File not found')
+      return (
+        reply
+          .header('Content-Type', file.mime)
+          .header('Content-Length', String(bytes.byteLength))
+          .header('X-Content-Type-Options', 'nosniff')
+          .header('Content-Disposition', 'inline')
+          .header('Content-Security-Policy', "default-src 'none'; sandbox")
+          // A file never changes under its id; it is private to the people who can see the room.
+          .header('Cache-Control', 'private, max-age=31536000, immutable')
+          .send(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+      )
+    },
+  )
 }

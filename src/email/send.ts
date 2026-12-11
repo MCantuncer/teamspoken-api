@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify'
 import { createEmailVerification, emailVerificationUrl } from '../db/emailVerifications.ts'
 import { createPasswordReset, passwordResetUrl } from '../db/passwordResets.ts'
-import { type Email, passwordResetEmail, verificationEmail } from './mailer.ts'
+import type { Email } from './mailer.ts'
+import { passwordResetEmail, verificationEmail } from './templates.ts'
 
 /**
  * Sends in the background: the request does not wait on the provider, and a
