@@ -1,8 +1,33 @@
-# Reverse proxy for one server. Certificates for both names are issued and
-# renewed automatically; both names must already point at this server.
+# Reverse proxy for one server. Certificates for all three names are issued
+# and renewed automatically; all three must already point at this server.
 #
-#   APP_DOMAIN  the address people open, for example app.example.com
-#   RTC_DOMAIN  LiveKit signalling, for example rtc.example.com
+#   APP_DOMAIN   the address people open, for example app.example.com
+#   RTC_DOMAIN   LiveKit signalling, for example rtc.example.com
+#   TURN_DOMAIN  calls relayed over TLS on 443, for example turn.example.com
+#
+# Needs the Caddy image from caddy/Dockerfile (Caddy with the layer4 module).
+{
+	servers :443 {
+		# No HTTP/3: UDP 443 belongs to LiveKit's TURN/UDP, which matters more
+		# (it gets calls through firewalls that only let web traffic out).
+		protocols h1 h2
+
+		# Look at each new TCP connection before the website does. One that asks
+		# for TURN_DOMAIN has its TLS taken off here, with this name's certificate,
+		# and goes to LiveKit's TURN listener as plain TURN (external_tls in
+		# LiveKit's config). Every other connection continues to the sites below.
+		listener_wrappers {
+			layer4 {
+				@turn tls sni {$TURN_DOMAIN}
+				route @turn {
+					tls
+					proxy 127.0.0.1:5349
+				}
+			}
+			tls
+		}
+	}
+}
 
 {$APP_DOMAIN} {
 	encode zstd gzip
@@ -34,4 +59,10 @@
 
 	# LiveKit signalling (WebSocket) and its server API.
 	reverse_proxy 127.0.0.1:7880
+}
+
+# Only here so Caddy issues and renews the TURN certificate. TURN connections
+# never reach this block: the listener above takes them first.
+{$TURN_DOMAIN} {
+	respond 404
 }

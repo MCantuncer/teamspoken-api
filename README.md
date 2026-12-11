@@ -127,7 +127,7 @@ One Linux server with Docker Compose runs everything: Caddy (HTTPS), this API,
 the web app and LiveKit. Guide: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ```sh
-cd deploy && ./setup.sh app.example.com rtc.example.com
+cd deploy && ./setup.sh app.example.com rtc.example.com turn.example.com
 ```
 
 `Dockerfile` builds the API image on its own (Node 24, production dependencies
