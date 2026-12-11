@@ -35,6 +35,11 @@ const configSchema = z.object({
   FILES_STORE: z.enum(['s3', 'memory']).default('s3'),
   /** New uploads stop once stored files reach this many MB (R2's free tier is 10 GB). */
   FILES_MAX_TOTAL_MB: z.coerce.number().int().min(1).default(9000),
+  /** One person's stored files, at most (MB). */
+  FILES_USER_MAX_MB: z.coerce.number().int().min(1).default(500),
+  /** One person's uploads per day (UTC), at most: files, and MB. Refused uploads do not count. */
+  FILES_DAILY_UPLOADS: z.coerce.number().int().min(1).default(100),
+  FILES_DAILY_MB: z.coerce.number().int().min(1).default(100),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 })
 

@@ -58,6 +58,7 @@ its own chat history and its own voice call.
 | `rooms` | id, channel id, name, position, chat_enabled, created_at |
 | `messages` | id (ULID, sortable), room id, author id, body, created_at, edited_at |
 | `files` | id, room id, uploader id, message id (`NULL` until sent), kind (`image` or `audio`), mime, size, width, height, duration_ms, storage key, created_at. The bytes live in an S3 bucket (Cloudflare R2), not in the database |
+| `upload_days` | user id, day (UTC), files and bytes uploaded that day, for the daily upload limits |
 
 Deleting a channel deletes its memberships, rooms, messages, files and invites.
 Files uploaded but never sent are removed after an hour.
@@ -126,8 +127,8 @@ they did not exist.
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | member | newest first, cursor paging |
 | `POST /api/rooms/:id/messages` | member | `{ body?, fileId? }` (body up to 4000 chars; at least one of the two); admin when the room's chat is off |
 | `GET /api/features` | user | `{ files, maxBytes: { image, audio } }`: whether images and voice messages are on |
-| `POST /api/rooms/:id/files?width=&height=&durationMs=` | member | raw bytes with their `Content-Type` (WebP, JPEG, PNG or GIF up to 8 MB; WebM, Ogg or MP4 audio up to 3 MB) → `201 { file }`; same chat rules as posting; 10 a minute; 503 `files_off`, 413, 415, 507 `storage_full` |
-| `GET /api/files/:id` | member | the file's bytes; a file not yet sent is visible only to its uploader |
+| `POST /api/rooms/:id/files?width=&height=&durationMs=` | member | raw bytes with their `Content-Type` (WebP, JPEG, PNG or GIF up to 8 MB; WebM, Ogg or MP4 audio up to 3 MB) → `201 { file }`; same chat rules as posting; 10 a minute per session; 503 `files_off`, 413, 415, 429 `daily_limit`, 507 `user_storage_full` or `storage_full` (limits in DEPLOYMENT.md) |
+| `GET /api/files/:id` | member | the file's bytes; a file not yet sent is visible only to its uploader; 300 a minute per session |
 | `POST /api/rooms/:id/typing` | member | 204; tells the channel's other members (`typing.started`); same chat rules as posting; 20 per 10 s |
 | `POST /api/rooms/:id/voice-token` | member | `{ token, url }` LiveKit JWT for that room, 6 h TTL; 403 `voice_disabled` in a chat-only room |
 | `POST /api/livekit/webhook` | LiveKit signature | participant joined/left → updates voice presence |
