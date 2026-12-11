@@ -118,12 +118,13 @@ they did not exist.
 | `POST /api/channels/:id/invites` | admin | `{ maxUses?, expiresInHours? }` → `{ code, url }` |
 | `DELETE /api/channels/:id/invites/:code` | admin | revokes an invite |
 | `GET /api/channels/:id/rooms` | member | rooms plus who is in each voice call now |
-| `POST /api/channels/:id/rooms` | admin | `{ name }` |
-| `PATCH /api/rooms/:id` | admin | `{ name?, chatEnabled?, position? }` |
+| `POST /api/channels/:id/rooms` | admin | `{ name, voiceEnabled? }`; `voiceEnabled: false` makes a chat-only room |
+| `PATCH /api/rooms/:id` | admin | `{ name?, chatEnabled?, voiceEnabled?, position? }`; voice off ends the room's call |
 | `DELETE /api/rooms/:id` | admin | deletes the room and its messages, ends its call |
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | member | newest first, cursor paging |
 | `POST /api/rooms/:id/messages` | member | `{ body }` (1 to 4000 chars); admin when the room's chat is off |
-| `POST /api/rooms/:id/voice-token` | member | `{ token, url }` LiveKit JWT for that room, 6 h TTL |
+| `POST /api/rooms/:id/typing` | member | 204; tells the channel's other members (`typing.started`); same chat rules as posting; 20 per 10 s |
+| `POST /api/rooms/:id/voice-token` | member | `{ token, url }` LiveKit JWT for that room, 6 h TTL; 403 `voice_disabled` in a chat-only room |
 | `POST /api/livekit/webhook` | LiveKit signature | participant joined/left → updates voice presence |
 | `GET /api/ws` (WebSocket) | user cookie | server → client events below |
 
@@ -134,6 +135,7 @@ current members, looked up when the event is sent:
 - `member.joined`, `member.updated`, `member.left`
 - `room.created`, `room.updated`, `room.deleted`
 - `message.created`, `message.updated`, `message.deleted`
+- `typing.started` (`{ roomId, userId }`, not to the one typing; clients let it lapse after about 6 s)
 - `voice.joined`, `voice.left` (`{ channelId, roomId, userId }`)
 - `dock.updated` (to the user's own sockets)
 - `user.updated`, `presence.online`, `presence.offline` (to the user and
@@ -157,7 +159,7 @@ These fill in details the table above leaves open.
     explicitly (`customInitials: true`). No emoji or symbols.
   - `MyChannel`: `Channel & { role }`, role `owner`, `admin` or `member`.
   - `Member`: `User & { role, joinedAt, online }`.
-  - `Room`: `{ id, channelId, name, position, chatEnabled, createdAt, voice: [userId] }`.
+  - `Room`: `{ id, channelId, name, position, chatEnabled, voiceEnabled, createdAt, voice: [userId] }`.
   - `Message`: `{ id, roomId, authorId, body, createdAt, editedAt }`
     (`editedAt` is `null` until edited).
   - `Invite`: `{ code, channelId, createdBy, maxUses, uses, expiresAt, createdAt, url }`

@@ -10,16 +10,21 @@ import type { RoomWithVoice } from '../realtime/events.ts'
 
 const idParams = z.object({ id: z.string().min(1).max(64) })
 const roomName = z.string().trim().min(1).max(50)
-const createRoomBody = z.object({ name: roomName })
+/** `voiceEnabled: false` makes a chat-only room. */
+const createRoomBody = z.object({ name: roomName, voiceEnabled: z.boolean().optional() })
 const patchRoomBody = z
   .object({
     name: roomName.optional(),
     chatEnabled: z.boolean().optional(),
+    voiceEnabled: z.boolean().optional(),
     position: z.number().int().min(0).max(10_000).optional(),
   })
   .refine(
     (body) =>
-      body.name !== undefined || body.chatEnabled !== undefined || body.position !== undefined,
+      body.name !== undefined ||
+      body.chatEnabled !== undefined ||
+      body.voiceEnabled !== undefined ||
+      body.position !== undefined,
     { message: 'Nothing to update' },
   )
 const messagesQuery = z.object({
@@ -47,8 +52,8 @@ export async function roomRoutes(app: FastifyInstance) {
 
   app.post('/channels/:id/rooms', async (request, reply) => {
     const { channel } = channelAccess(request, roomId(request.params), 'admin')
-    const { name } = parse(createRoomBody, request.body)
-    const room = withVoice(createRoom(db, channel.id, name))
+    const { name, voiceEnabled } = parse(createRoomBody, request.body)
+    const room = withVoice(createRoom(db, channel.id, name, { voiceEnabled }))
     hub.toChannel(channel.id, { type: 'room.created', data: room })
     return reply.code(201).send({ room })
   })
@@ -62,6 +67,8 @@ export async function roomRoutes(app: FastifyInstance) {
       const room = moved.find((each) => each.id === updated.id) ?? updated
       return { room, moved: moved.filter((each) => each.id !== updated.id) }
     })()
+    // Turning voice off ends the room's call: the people in it are let go.
+    if (existing.voiceEnabled && !room.voiceEnabled) endVoiceCalls(app, [room.id])
     const result = withVoice(room)
     hub.toChannel(room.channelId, { type: 'room.updated', data: result })
     // Moving a room shifts its neighbours too.
@@ -104,9 +111,31 @@ export async function roomRoutes(app: FastifyInstance) {
     },
   )
 
+  // "Is typing…": the client sends this every few seconds while its composer has text. Nothing is
+  // stored; everyone else in the channel is told, and their clients forget it after a few seconds.
+  app.post(
+    '/rooms/:id/typing',
+    { config: { rateLimit: { max: 20, timeWindow: '10 seconds' } } },
+    async (request, reply) => {
+      const user = currentUser(request)
+      const { room, role } = roomAccess(request, roomId(request.params))
+      if (!room.chatEnabled && !atLeast(role, 'admin')) {
+        throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
+      }
+      hub.toChannelExcept(room.channelId, user.id, {
+        type: 'typing.started',
+        data: { roomId: room.id, userId: user.id },
+      })
+      return reply.code(204).send()
+    },
+  )
+
   app.post('/rooms/:id/voice-token', async (request) => {
     const user = currentUser(request)
     const { room } = roomAccess(request, roomId(request.params))
+    if (!room.voiceEnabled) {
+      throw new AppError(403, 'voice_disabled', 'This room is chat only')
+    }
     return { token: await createVoiceToken(config, user, room.id), url: config.LIVEKIT_URL }
   })
 }
