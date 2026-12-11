@@ -80,14 +80,20 @@ If joining voice fails, see [Troubleshooting](#troubleshooting).
 ## Update
 
 ```sh
-cd /opt/teamspoken/teamspoken-web && git pull
-cd /opt/teamspoken/teamspoken-api && git pull
-cd deploy && ./setup.sh
+cd /opt/teamspoken/teamspoken-api/deploy
+./update.sh
 ```
 
-Running `setup.sh` again keeps `.env`, rebuilds what changed and restarts only
-those services. A LiveKit restart (a new version or changed settings) ends
-calls in progress, so update when nobody is talking.
+It checks that nobody is in voice (and stops, or asks, if someone is), takes a
+backup when backups are set up, moves both repos to the latest `main`, rebuilds
+only what changed and waits for the API to answer. Restarting the API or the
+web app costs a second of reconnecting; a LiveKit restart (a new version or
+changed settings) ends calls in progress.
+
+It ends by printing the way back, for example `./update.sh 1a2b3c4 5d6e7f8`:
+the same script with the previous commits of the API and the web app. A
+database change that went wrong is undone by restoring the backup taken just
+before (below).
 
 ## Back up and restore
 
