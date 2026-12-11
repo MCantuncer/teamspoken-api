@@ -209,3 +209,34 @@ test('websocket needs a session and the app origin', async (t) => {
   ok.terminate()
   await once(ok, 'close')
 })
+
+test('typing reaches the others in the channel, not the writer', async (t) => {
+  const app = await setup(t)
+  const { owner, member } = await ownerAndMember(app)
+  const roomId = await loungeId(app, owner.session, app.channelId)
+  const ownerConn = await connect(app, owner.session)
+  const memberConn = await connect(app, member.session)
+
+  const res = await call(app, member.session, 'POST', `/api/rooms/${roomId}/typing`, {})
+  assert.equal(res.statusCode, 204)
+  const typing = await ownerConn.events.next('typing.started')
+  assert.deepEqual(typing.data, { roomId, userId: member.user.id })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.ok(!memberConn.events.all.some((event) => event.type === 'typing.started'))
+
+  // Where only admins write, a member's typing is refused.
+  await call(app, owner.session, 'PATCH', `/api/rooms/${roomId}`, { chatEnabled: false })
+  const refused = await call(app, member.session, 'POST', `/api/rooms/${roomId}/typing`, {})
+  assert.equal(refused.statusCode, 403)
+
+  // Outsiders cannot use it.
+  const stranger = await join(
+    app,
+    await invite(app, owner.session, (await createChannel(app, owner.session, 'Elsewhere')).id),
+    'Stranger',
+  )
+  const outside = await call(app, stranger.session, 'POST', `/api/rooms/${roomId}/typing`, {})
+  assert.equal(outside.statusCode, 404)
+  ownerConn.socket.terminate()
+  memberConn.socket.terminate()
+})
