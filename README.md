@@ -38,6 +38,21 @@ Existing databases are migrated automatically on start (migration
 `002_channels.sql`): the old group becomes one channel, "My channel", with
 everyone keeping their role.
 
+### Getting back into an account
+
+Accounts have no password: the browser's session is what holds one. If it is
+gone (cleared cookies, a new device, a press of Sign out), make a one-time
+sign-in link on the machine that runs the API:
+
+```sh
+pnpm sign-in-link Alex
+```
+
+It prints `PUBLIC_URL/sign-in/<token>`, valid once and for 15 minutes. Open it
+in the browser, or send it to the friend it is for. Being able to run the
+command is the proof of ownership, so the owner can never be locked out. With
+no nickname it lists who has an account.
+
 ## LiveKit for local voice
 
 Either way LiveKit runs in dev mode on `ws://localhost:7880` with the key pair
@@ -81,14 +96,15 @@ different machines needs the deployed setup.
 
 ## Scripts
 
-| Script           | What it does                          |
-| ---------------- | ------------------------------------- |
-| `pnpm dev`       | Run with file watching, loads `.env`  |
-| `pnpm start`     | Run once, loads `.env` if present     |
-| `pnpm test`      | Tests (node:test, in-memory database) |
-| `pnpm typecheck` | `tsc --noEmit`                        |
-| `pnpm lint`      | Biome lint and format check           |
-| `pnpm format`    | Biome fix and format                  |
+| Script                         | What it does                                   |
+| ------------------------------ | ---------------------------------------------- |
+| `pnpm dev`                     | Run with file watching, loads `.env`           |
+| `pnpm start`                   | Run once, loads `.env` if present              |
+| `pnpm sign-in-link <nickname>` | Print a one-time sign-in link for that account |
+| `pnpm test`                    | Tests (node:test, in-memory database)          |
+| `pnpm typecheck`               | `tsc --noEmit`                                 |
+| `pnpm lint`                    | Biome lint and format check                    |
+| `pnpm format`                  | Biome fix and format                           |
 
 ## Layout
 
@@ -96,6 +112,7 @@ different machines needs the deployed setup.
 src/config.ts       env validation
 src/app.ts          buildApp(): plugins, CSRF check, error handling, routes
 src/server.ts       entry point
+src/cli/            commands run on the server (sign-in-link)
 src/db/             SQLite, migrations (*.sql), data access
 src/auth/           sessions, guards (channel membership and roles), nickname and colour rules
 src/channels/       membership changes shared by routes (join, leave, kick)

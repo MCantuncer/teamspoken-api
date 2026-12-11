@@ -7,12 +7,17 @@ import { addToChannel, announceJoin } from '../channels/membership.ts'
 import { getChannel } from '../db/channels.ts'
 import { consumeInvite } from '../db/invites.ts'
 import { deleteSession } from '../db/sessions.ts'
-import { createUser, isNicknameTaken } from '../db/users.ts'
+import { consumeSignInLink } from '../db/signInLinks.ts'
+import { createUser, getUser, isNicknameTaken } from '../db/users.ts'
 import { badRequest, conflict, parse } from '../errors.ts'
 
 const joinBody = z.object({
   code: z.string().min(1).max(128),
   nickname: nicknameSchema,
+})
+
+const signInBody = z.object({
+  token: z.string().min(1).max(128),
 })
 
 export async function authRoutes(app: FastifyInstance) {
@@ -44,6 +49,27 @@ export async function authRoutes(app: FastifyInstance) {
       announceJoin(app, channel.id, user.id)
       app.log.info({ userId: user.id, channelId: channel.id, role: channel.role }, 'user joined')
       return reply.code(201).send({ user, channel })
+    },
+  )
+
+  /**
+   * The way back into an account: a one-time link made on the server
+   * (`pnpm sign-in-link <nickname>`). A POST, so that a link preview or a
+   * prefetch, which only ever GETs the page, cannot use the link up.
+   */
+  app.post(
+    '/auth/sign-in',
+    { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } },
+    async (request, reply) => {
+      const { token } = parse(signInBody, request.body)
+      const userId = consumeSignInLink(db, token)
+      const user = userId && getUser(db, userId)
+      if (!user) {
+        throw badRequest('invalid_link', 'This sign-in link is invalid, expired or already used')
+      }
+      startSession(db, config, reply, user.id)
+      app.log.info({ userId: user.id }, 'user signed in with a link')
+      return { user }
     },
   )
 

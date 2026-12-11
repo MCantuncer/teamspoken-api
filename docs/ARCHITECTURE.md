@@ -48,6 +48,7 @@ its own chat history and its own voice call.
 |---|---|
 | `users` | id, nickname, avatar colour, created_at. No role: roles are per channel |
 | `sessions` | SHA-256 hash of the session token, user id, expiry |
+| `sign_in_links` | SHA-256 hash of a one-time sign-in token, user id, expiry; deleted when used |
 | `channels` | id, name, initials (1 to 3 letters or digits, `NULL` = derived from the name), colour, created_at |
 | `channel_members` | channel id, user id, role (`owner`, `admin` or `member`), position (that user's dock order), joined_at. At most one owner per channel |
 | `invites` | code, channel id, created_by, max_uses, uses, expires_at, revoked |
@@ -89,6 +90,7 @@ they did not exist.
 | `GET /api/invites/:code` | none | is this invite valid? returns `{ valid, channel }` with the channel's name |
 | `POST /api/auth/join` | none | `{ code, nickname }` → creates the user, joins the invite's channel, sets the cookie |
 | `POST /api/invites/:code/accept` | user | joins the invite's channel with the current account |
+| `POST /api/auth/sign-in` | none | `{ token }` from a one-time sign-in link → sets the cookie for that link's user |
 | `POST /api/auth/logout` | user | ends the session |
 | `GET /api/me` | user | `{ user }` |
 | `PATCH /api/me` | user | `{ nickname?, color? }` |
@@ -156,6 +158,8 @@ These fill in details the table above leaves open.
   - `POST /api/invites/:code/accept` → `201 { channel: MyChannel }` when
     joined; `200 { channel }` if already a member (no use is consumed);
     `400 invalid_invite` otherwise.
+  - `POST /api/auth/sign-in` → `{ user }`; `400 invalid_link` when the link is
+    unknown, expired or already used (one answer for all three).
   - `POST /api/auth/logout` → `{ ok: true }`.
   - `PATCH /api/me` → `{ user }`; nickname 2 to 32 characters, trimmed,
     unique ignoring case; `color` any `#rrggbb`.
@@ -283,6 +287,10 @@ TURN/TLS on 443 is the next addition.
 - Cookies are httpOnly, Secure and SameSite=Lax; state-changing requests
   require `Content-Type: application/json`, which blocks simple-form CSRF.
 - LiveKit tokens are short-lived and scoped to one room.
-- Rate limits on join and message endpoints.
+- Rate limits on join, sign-in and message endpoints.
+- No passwords, so no password reset to attack. A lost session is restored with
+  a one-time sign-in link that only someone with the server's shell can make
+  (`pnpm sign-in-link <nickname>`): 256-bit, stored as a hash, valid once and
+  for 15 minutes, used by a POST so that a link preview cannot spend it.
 - No phone numbers, emails or IDs are collected.
 - Optional later: LiveKit end-to-end encryption with a shared group key.

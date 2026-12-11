@@ -3,6 +3,7 @@ import { createChannelWithLounge, findEmptyChannel } from './channels.ts'
 import type { Db } from './database.ts'
 import { createInvite, findBootstrapInvite } from './invites.ts'
 import { deleteExpiredSessions } from './sessions.ts'
+import { deleteExpiredSignInLinks } from './signInLinks.ts'
 import { countUsers } from './users.ts'
 
 export const DEFAULT_CHANNEL_NAME = 'My channel'
@@ -16,6 +17,7 @@ export const DEFAULT_CHANNEL_NAME = 'My channel'
 export function bootstrap(db: Db): { ownerInviteCode: string | null } {
   return db.transaction(() => {
     deleteExpiredSessions(db)
+    deleteExpiredSignInLinks(db)
     if (countUsers(db) > 0) return { ownerInviteCode: null }
     const channel =
       findEmptyChannel(db) ??
