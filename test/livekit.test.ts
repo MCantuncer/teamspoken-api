@@ -183,3 +183,33 @@ test('a kicked member drops out of voice presence and cannot get a token', async
   const token = await call(app, member.session, 'POST', `/api/rooms/${roomId}/voice-token`, {})
   assert.equal(token.statusCode, 404)
 })
+
+test('chat-only rooms give no voice token, and turning voice off ends the call', async (t) => {
+  const app = await setup(t)
+  const { owner, member } = await ownerAndMember(app)
+  const roomId = await loungeId(app, owner.session)
+  const token = (session: string) =>
+    call(app, session, 'POST', `/api/rooms/${roomId}/voice-token`, {})
+
+  await sendSigned(app, {
+    event: 'participant_joined',
+    room: { name: `room_${roomId}` },
+    participant: { sid: 'PA_1', identity: member.user.id },
+  })
+  assert.deepEqual(await voiceOf(app, owner.session), [member.user.id])
+
+  const off = await call(app, owner.session, 'PATCH', `/api/rooms/${roomId}`, {
+    voiceEnabled: false,
+  })
+  assert.equal(off.statusCode, 200)
+  assert.equal(off.json().room.voiceEnabled, false)
+  assert.deepEqual(off.json().room.voice, [])
+  assert.deepEqual(await voiceOf(app, owner.session), [])
+
+  const refused = await token(member.session)
+  assert.equal(refused.statusCode, 403)
+  assert.equal(refused.json().error.code, 'voice_disabled')
+
+  await call(app, owner.session, 'PATCH', `/api/rooms/${roomId}`, { voiceEnabled: true })
+  assert.equal((await token(member.session)).statusCode, 200)
+})

@@ -12,6 +12,7 @@ test('the bootstrap channel has a Lounge room', async (t) => {
   assert.equal(list[0].name, 'Lounge')
   assert.equal(list[0].channelId, app.channelId)
   assert.equal(list[0].chatEnabled, true)
+  assert.equal(list[0].voiceEnabled, true)
   assert.deepEqual(list[0].voice, [])
 })
 
@@ -170,4 +171,39 @@ test('rooms of different channels are separate', async (t) => {
     (await rooms(app, owner.session, otherId)).map((r) => r.name),
     ['Lounge', 'Side'],
   )
+})
+
+test('a room can be made chat only, and only admins change it', async (t) => {
+  const app = await setup(t)
+  const { owner, member } = await ownerAndMember(app)
+  const created = await call(app, owner.session, 'POST', `/api/channels/${app.channelId}/rooms`, {
+    name: 'announcements',
+    voiceEnabled: false,
+  })
+  assert.equal(created.statusCode, 201)
+  const { room } = created.json()
+  assert.equal(room.voiceEnabled, false)
+  assert.equal(room.chatEnabled, true)
+
+  // Chat works as in any room.
+  const posted = await call(app, member.session, 'POST', `/api/rooms/${room.id}/messages`, {
+    body: 'hello',
+  })
+  assert.equal(posted.statusCode, 201)
+
+  const denied = await call(app, member.session, 'PATCH', `/api/rooms/${room.id}`, {
+    voiceEnabled: true,
+  })
+  assert.equal(denied.statusCode, 403)
+
+  const on = await call(app, owner.session, 'PATCH', `/api/rooms/${room.id}`, {
+    voiceEnabled: true,
+  })
+  assert.equal(on.json().room.voiceEnabled, true)
+
+  const bad = await call(app, owner.session, 'POST', `/api/channels/${app.channelId}/rooms`, {
+    name: 'x',
+    voiceEnabled: 'no',
+  })
+  assert.equal(bad.statusCode, 400)
 })

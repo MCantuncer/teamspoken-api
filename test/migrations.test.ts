@@ -32,7 +32,11 @@ test('002 turns the friend group into one channel and keeps everything', async (
     INSERT INTO invites VALUES ('code1', 'u1', 5, 1, NULL, 0, 1500);
   `)
 
-  assert.deepEqual(migrate(db, MIGRATIONS), ['002_channels.sql', '003_sign_in_links.sql'])
+  assert.deepEqual(migrate(db, MIGRATIONS), [
+    '002_channels.sql',
+    '003_sign_in_links.sql',
+    '004_room_voice.sql',
+  ])
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1, 'foreign keys back on')
   assert.deepEqual(db.pragma('foreign_key_check'), [])
 
@@ -61,6 +65,8 @@ test('002 turns the friend group into one channel and keeps everything', async (
       name: 'Lounge',
       position: 0,
       chat_enabled: 1,
+      // 004: rooms from before chat-only rooms keep their voice.
+      voice_enabled: 1,
       created_at: 500,
     },
     {
@@ -69,6 +75,7 @@ test('002 turns the friend group into one channel and keeps everything', async (
       name: 'Games',
       position: 1,
       chat_enabled: 1,
+      voice_enabled: 1,
       created_at: 600,
     },
   ])
