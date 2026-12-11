@@ -16,7 +16,8 @@ import {
   updateChannel,
 } from '../db/channels.ts'
 import { listRooms } from '../db/rooms.ts'
-import { badRequest, conflict, forbidden, notFound, parse } from '../errors.ts'
+import { getAccount } from '../db/users.ts'
+import { AppError, badRequest, conflict, forbidden, notFound, parse } from '../errors.ts'
 import { fileKeysOf, purgeFiles } from '../files/purge.ts'
 
 const channelParams = z.object({ id: z.string().min(1).max(64) })
@@ -67,6 +68,18 @@ export async function channelRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const user = currentUser(request)
       const body = parse(createChannelBody, request.body)
+      // Anyone can sign up, so a new channel (and with it uploads and calls of one's own) waits
+      // for a confirmed email. Invites need none: whoever sent one vouches for the person.
+      const account = getAccount(db, user.id)
+      if (!account.emailVerified) {
+        throw new AppError(
+          403,
+          'email_unconfirmed',
+          account.email
+            ? 'Confirm your email to create a channel. The link is in your inbox.'
+            : 'Add and confirm an email in Settings to create a channel.',
+        )
+      }
       const channel = db.transaction(() => {
         const created = createChannelWithLounge(db, {
           name: body.name,

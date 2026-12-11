@@ -1,5 +1,6 @@
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { buildApp } from '../src/app.ts'
+import { hashToken } from '../src/auth/session.ts'
 import type { Config } from '../src/config.ts'
 import { openDatabase } from '../src/db/database.ts'
 import type { Email } from '../src/email/mailer.ts'
@@ -20,6 +21,7 @@ export const testConfig: Config = {
   FILES_USER_MAX_MB: 500,
   FILES_DAILY_UPLOADS: 100,
   FILES_DAILY_MB: 100,
+  SIGN_UPS_PER_DAY: 50,
   LOG_LEVEL: 'silent',
 }
 
@@ -119,8 +121,19 @@ export async function ownerAndMember(app: TestApp) {
   return { owner, member }
 }
 
-/** Creates a channel as `session` and returns it. */
+/** Confirms the email of `session`'s account, as its link would. */
+export function confirmEmail(app: FastifyInstance, session: string) {
+  app.db
+    .prepare(
+      `UPDATE users SET email_verified_at = ?
+       WHERE id = (SELECT user_id FROM sessions WHERE token_hash = ?)`,
+    )
+    .run(Date.now(), hashToken(session))
+}
+
+/** Creates a channel as `session` (confirming its email first) and returns it. */
 export async function createChannel(app: FastifyInstance, session: string, name: string) {
+  confirmEmail(app, session)
   const res = await call(app, session, 'POST', '/api/channels', { name })
   if (res.statusCode !== 201) throw new Error(`create channel failed: ${res.body}`)
   return res.json().channel as { id: string; name: string; role: string }

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { call, invite, join, loungeId, ownerAndMember, rooms, setup } from './helpers.ts'
+import {
+  call,
+  confirmEmail,
+  invite,
+  join,
+  loungeId,
+  ownerAndMember,
+  rooms,
+  setup,
+} from './helpers.ts'
 
 test('the bootstrap channel has a Lounge room', async (t) => {
   const app = await setup(t)
@@ -160,6 +169,7 @@ test('chat lock: when chat is off only admins and the owner can post', async (t)
 test('rooms of different channels are separate', async (t) => {
   const app = await setup(t)
   const owner = await join(app, app.ownerCode, 'Owner')
+  confirmEmail(app, owner.session)
   const other = await call(app, owner.session, 'POST', '/api/channels', { name: 'Other' })
   const otherId = other.json().channel.id
   await call(app, owner.session, 'POST', `/api/channels/${otherId}/rooms`, { name: 'Side' })

@@ -1,6 +1,6 @@
 # teamspoken-api
 
-Backend API for TeamSpoken, a private, invite-only voice, video, screen share and
+Backend API for TeamSpoken, a voice, video, screen share and
 text platform for small groups of friends. Users join channels (one per group,
 listed in the web app's dock); each channel has rooms, and every room has its own
 chat history and voice call. The API handles accounts, channels and their

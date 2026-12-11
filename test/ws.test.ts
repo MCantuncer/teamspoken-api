@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import type { WebSocket } from '@fastify/websocket'
 import {
   call,
+  confirmEmail,
   createChannel,
   invite,
   join,
@@ -173,6 +174,7 @@ test('joining, kicking and deleting are announced to the right people', async (t
   assert.ok(!memberConn.events.all.some((e) => e.data.body === 'after the kick'))
 
   // Creating a channel tells only the creator; deleting tells its members.
+  confirmEmail(app, member.session)
   const created = await call(app, member.session, 'POST', '/api/channels', { name: 'Solo' })
   const solo = await memberConn.events.next('channel.created')
   assert.equal(solo.data.id, created.json().channel.id)
