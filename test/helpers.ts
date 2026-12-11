@@ -2,6 +2,7 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { buildApp } from '../src/app.ts'
 import type { Config } from '../src/config.ts'
 import { openDatabase } from '../src/db/database.ts'
+import type { Email } from '../src/email/mailer.ts'
 
 export const testConfig: Config = {
   PORT: 0,
@@ -17,14 +18,16 @@ export const testConfig: Config = {
 }
 
 /** A fresh app plus the bootstrap channel and its one-time owner invite. */
-export type TestApp = FastifyInstance & { ownerCode: string; channelId: string }
+export type TestApp = FastifyInstance & { ownerCode: string; channelId: string; outbox: Email[] }
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 /** A fresh app on an in-memory database, plus the bootstrap owner invite code. */
 export async function setup(t: { after: (fn: () => Promise<void>) => void }): Promise<TestApp> {
   const db = openDatabase(':memory:')
-  const app = await buildApp({ config: testConfig, db, logger: false })
+  const outbox: Email[] = []
+  const mailer = { send: async (email: Email) => void outbox.push(email) }
+  const app = await buildApp({ config: testConfig, db, logger: false, mailer })
   t.after(() => app.close())
   const row = db
     .prepare<[], { code: string; channel_id: string }>(
@@ -32,7 +35,7 @@ export async function setup(t: { after: (fn: () => Promise<void>) => void }): Pr
     )
     .get()
   if (!row) throw new Error('no owner invite')
-  return Object.assign(app, { ownerCode: row.code, channelId: row.channel_id })
+  return Object.assign(app, { ownerCode: row.code, channelId: row.channel_id, outbox })
 }
 
 export function sessionCookie(res: LightMyRequestResponse): string {
@@ -67,11 +70,23 @@ export function call(
 }
 
 /** Signs up with an invite and returns the session cookie value, user and joined channel. */
-export async function join(app: FastifyInstance, code: string, nickname: string) {
+/** Every test account's password. */
+export const PASSWORD = 'correct horse battery'
+
+let emails = 0
+/** A fresh address for each test account. */
+export const newEmail = () => `friend${++emails}@example.com`
+
+export async function join(
+  app: FastifyInstance,
+  code: string,
+  nickname: string,
+  email = newEmail(),
+) {
   const res = await app.inject({
     method: 'POST',
     url: '/api/auth/join',
-    payload: { code, nickname },
+    payload: { code, nickname, email, password: PASSWORD },
   })
   const body = res.json()
   return { res, session: sessionCookie(res), user: body.user, channel: body.channel }

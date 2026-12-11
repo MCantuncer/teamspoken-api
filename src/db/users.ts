@@ -88,3 +88,104 @@ export function updateUser(
   }
   return getUser(db, id)
 }
+
+/** Key used for case-insensitive email uniqueness. */
+export const emailKey = (email: string) => email.trim().toLowerCase()
+
+/** Wrong passwords in a row that lock an account for a while. */
+export const LOGIN_FAILURES_BEFORE_LOCK = 10
+export const LOGIN_LOCK_MS = 15 * 60 * 1000
+
+type LoginRow = {
+  id: string
+  email: string | null
+  password_hash: string | null
+  locked_until: number | null
+}
+
+/** What a login needs to know about the account with this email. */
+export function findLogin(db: Db, email: string) {
+  const row = db
+    .prepare<[string], LoginRow>(
+      'SELECT id, email, password_hash, locked_until FROM users WHERE email_key = ?',
+    )
+    .get(emailKey(email))
+  if (!row) return undefined
+  return {
+    userId: row.id,
+    email: row.email ?? '',
+    passwordHash: row.password_hash,
+    lockedUntil:
+      row.locked_until !== null && row.locked_until > Date.now() ? row.locked_until : null,
+  }
+}
+
+/** The account's login: its email (null before it has one), whether it is confirmed, whether there is a password. */
+export function getAccount(db: Db, userId: string) {
+  const row = db
+    .prepare<
+      [string],
+      { email: string | null; email_verified_at: number | null; password_hash: string | null }
+    >('SELECT email, email_verified_at, password_hash FROM users WHERE id = ?')
+    .get(userId)
+  return {
+    email: row?.email ?? null,
+    emailVerified: row?.email_verified_at != null,
+    hasPassword: Boolean(row?.password_hash),
+  }
+}
+
+export function getPasswordHash(db: Db, userId: string): string | null {
+  return (
+    db
+      .prepare<[string], { password_hash: string | null }>(
+        'SELECT password_hash FROM users WHERE id = ?',
+      )
+      .get(userId)?.password_hash ?? null
+  )
+}
+
+export function isEmailTaken(db: Db, email: string, exceptUserId?: string): boolean {
+  const row = db
+    .prepare<[string], { id: string }>('SELECT id FROM users WHERE email_key = ?')
+    .get(emailKey(email))
+  return row !== undefined && row.id !== exceptUserId
+}
+
+/** Sets a new, not yet confirmed, email. */
+export function setEmail(db: Db, userId: string, email: string) {
+  db.prepare(
+    'UPDATE users SET email = ?, email_key = ?, email_verified_at = NULL WHERE id = ?',
+  ).run(email, emailKey(email), userId)
+}
+
+/** Marks the email confirmed if it is still `key`; true when it now is. */
+export function markEmailVerified(db: Db, userId: string, key: string): boolean {
+  const result = db
+    .prepare(
+      'UPDATE users SET email_verified_at = coalesce(email_verified_at, ?) WHERE id = ? AND email_key = ?',
+    )
+    .run(Date.now(), userId, key)
+  return result.changes > 0
+}
+
+/** Sets the password and clears any failed logins or lock. */
+export function setPasswordHash(db: Db, userId: string, hash: string) {
+  db.prepare(
+    'UPDATE users SET password_hash = ?, failed_logins = 0, locked_until = NULL WHERE id = ?',
+  ).run(hash, userId)
+}
+
+/** Counts a wrong password; the tenth in a row locks the account for 15 minutes and starts over. */
+export function recordFailedLogin(db: Db, userId: string) {
+  db.prepare(
+    `UPDATE users SET
+       failed_logins = CASE WHEN failed_logins + 1 >= @limit THEN 0 ELSE failed_logins + 1 END,
+       locked_until = CASE WHEN failed_logins + 1 >= @limit THEN @until ELSE locked_until END
+     WHERE id = @id`,
+  ).run({ id: userId, limit: LOGIN_FAILURES_BEFORE_LOCK, until: Date.now() + LOGIN_LOCK_MS })
+}
+
+export function clearFailedLogins(db: Db, userId: string) {
+  db.prepare('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?').run(userId)
+}

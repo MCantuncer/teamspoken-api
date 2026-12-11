@@ -1,6 +1,7 @@
 import type { Config } from './config.ts'
 import type { Db } from './db/database.ts'
 import type { User } from './db/users.ts'
+import type { Mailer } from './email/mailer.ts'
 import type { VoicePresence } from './livekit/presence.ts'
 import type { Hub } from './realtime/hub.ts'
 
@@ -10,6 +11,7 @@ declare module 'fastify' {
     db: Db
     hub: Hub
     voice: VoicePresence
+    mailer: Mailer
   }
   interface FastifyRequest {
     /** Set by the requireUser guard. */

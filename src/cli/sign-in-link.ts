@@ -1,9 +1,9 @@
 /**
  * Prints a one-time sign-in link for an account: `pnpm sign-in-link <nickname>`.
  *
- * Accounts have no password: a browser session is all that holds one. When that session is gone
- * (cleared cookies, a new device, a press of Sign out), whoever runs the server makes a link here
- * and opens it, or sends it to the friend it is for. Being able to run this is the proof of
+ * The last way back in: for an account with no email yet (made before emails), or while email
+ * sending is not set up. Whoever runs the server makes a link here and opens it, or sends it to the
+ * friend it is for. Once in, they add an email and a password in Settings. Being able to run this is the proof of
  * ownership: it needs the server's shell and its database.
  */
 import { loadConfig } from '../config.ts'

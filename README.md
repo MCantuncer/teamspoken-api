@@ -40,9 +40,12 @@ everyone keeping their role.
 
 ### Getting back into an account
 
-Accounts have no password: the browser's session is what holds one. If it is
-gone (cleared cookies, a new device, a press of Sign out), make a one-time
-sign-in link on the machine that runs the API:
+People log in with their email and password, from any device, and "Forgot
+password?" mails them a reset link (see "Send email" in docs/DEPLOYMENT.md; in
+development the email is written to the API's log). Accounts made before
+emails have neither until their owner adds them in Settings. For one of those
+that lost its session, make a one-time sign-in link on the machine that runs
+the API:
 
 ```sh
 pnpm sign-in-link Alex
