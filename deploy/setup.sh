@@ -96,6 +96,10 @@ check_dns "$turn_domain"
 
 say "Building and starting (the first build takes a few minutes)..."
 docker compose up -d --build --remove-orphans
+# The Caddyfile is mounted, not built in, so a change to it needs a reload. Caddy skips a reload
+# whose config is unchanged, and a real one keeps open connections (calls carry on).
+docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 ||
+  say "Warning: Caddy did not reload its config. Run: docker compose restart caddy"
 
 say "Waiting for the API..."
 healthy=""

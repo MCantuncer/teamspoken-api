@@ -42,6 +42,8 @@ services:
     restart: unless-stopped
     environment:
       PUBLIC_URL: https://${APP_DOMAIN}
+      # Invite links are served by the API with their link preview, from the web app's own page.
+      WEB_URL: http://web:8080
       LIVEKIT_URL: wss://${RTC_DOMAIN}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY in deploy/.env (run ./setup.sh)}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET in deploy/.env (run ./setup.sh)}
