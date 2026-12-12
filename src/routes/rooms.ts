@@ -11,15 +11,20 @@ import {
 import { endVoiceCalls } from '../channels/membership.ts'
 import { checkCanWrite as checkWrite, voiceRightsOf } from '../channels/moderation.ts'
 import type { ChannelRole } from '../db/channels.ts'
-import { getChannel, getMember, getRole } from '../db/channels.ts'
+import { getChannel, getMember, getRole, memberIds } from '../db/channels.ts'
 import { attachFile, fileKeysOfMessage, getFile, toFileInfo } from '../db/files.ts'
 import {
+  addReaction,
   countMessagesSince,
   createMessage,
   deleteMessage,
+  editMessage,
   getMessage,
   lastMessageAt,
   listMessages,
+  MAX_REACTIONS_PER_MESSAGE,
+  removeReaction,
+  replyIdsOf,
 } from '../db/messages.ts'
 import { createRoom, deleteRoom, listRooms, moveRoom, type Room, updateRoom } from '../db/rooms.ts'
 import { heldAt } from '../db/users.ts'
@@ -55,19 +60,38 @@ const messagesQuery = z.object({
   before: z.string().min(1).max(64).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 })
+const messageText = z
+  .string()
+  .refine((value) => value.length <= 4000, 'Message must be at most 4000 characters')
 const messageBody = z
   .object({
-    body: z
-      .string()
-      .refine((value) => value.length <= 4000, 'Message must be at most 4000 characters')
-      .default(''),
+    body: messageText.default(''),
     /** An image or voice message uploaded to this room by the sender (`POST /rooms/:id/files`). */
     fileId: z.string().min(1).max(64).optional(),
+    /** The message in this room that this one answers. */
+    replyToId: z.string().min(1).max(64).optional(),
   })
   .refine(
     (value) => value.body.trim().length > 0 || value.fileId !== undefined,
     'Message cannot be empty',
   )
+
+const editBody = z.object({ body: messageText })
+
+/**
+ * One emoji as people type it: a pictograph, a flag or a keycap, with the skin tones and joiners
+ * that may follow. Anything else (text, several emoji) is refused, so a reaction is always one
+ * small picture.
+ */
+const EMOJI =
+  /^(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|[\u{E0020}-\u{E007F}])*(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})*)*)$/u
+const reactionParams = z.object({
+  id: z.string().min(1).max(64),
+  emoji: z.string().min(1).max(40).regex(EMOJI, 'Not an emoji'),
+})
+
+/** How a body names a person: `<@` their id `>`. Clients draw it as @ and their current nickname. */
+const MENTION = /<@([0-9A-HJKMNP-TV-Z]{26})>/g
 
 export async function roomRoutes(app: FastifyInstance) {
   const { db, config, hub, voice } = app
@@ -78,6 +102,14 @@ export async function roomRoutes(app: FastifyInstance) {
   const checkCanWrite = (room: Room, role: ChannelRole, userId: string) =>
     checkWrite(db, room, role, userId)
   const roomId = (params: unknown) => parse(idParams, params).id
+
+  /** The channel members a body names, each once, in the order named. */
+  const mentionsIn = (body: string, channelId: string): string[] => {
+    const named = [...new Set([...body.matchAll(MENTION)].map((match) => match[1] as string))]
+    if (!named.length) return []
+    const members = new Set(memberIds(db, channelId))
+    return named.filter((id) => members.has(id))
+  }
 
   /** Slow mode: a member waits the channel's seconds between messages in a room. */
   const checkSlowMode = (room: Room, role: ChannelRole, userId: string) => {
@@ -157,7 +189,10 @@ export async function roomRoutes(app: FastifyInstance) {
       const user = currentUser(request)
       const { room, role } = roomAccess(request, roomId(request.params))
       checkCanWrite(room, role, user.id)
-      const { body, fileId } = parse(messageBody, request.body)
+      const { body, fileId, replyToId } = parse(messageBody, request.body)
+      if (replyToId !== undefined && getMessage(db, replyToId)?.roomId !== room.id) {
+        throw new AppError(400, 'invalid_reply', 'That message is no longer here')
+      }
       checkSlowMode(room, role, user.id)
       if (
         isNewAccount(app, user.id) &&
@@ -170,7 +205,14 @@ export async function roomRoutes(app: FastifyInstance) {
         )
       }
       const message = db.transaction(() => {
-        const created = createMessage(db, { roomId: room.id, authorId: user.id, body: body.trim() })
+        const text = body.trim()
+        const created = createMessage(db, {
+          roomId: room.id,
+          authorId: user.id,
+          body: text,
+          replyToId,
+          mentions: mentionsIn(text, room.channelId),
+        })
         if (!fileId) return created
         if (
           !attachFile(db, { fileId, messageId: created.id, roomId: room.id, uploaderId: user.id })
@@ -235,12 +277,91 @@ export async function roomRoutes(app: FastifyInstance) {
     }
     // The attached image or voice message goes too: its row with the message, its bytes after.
     const keys = fileKeysOfMessage(db, message.id)
+    const replies = replyIdsOf(db, message.id)
     deleteMessage(db, message.id)
     purgeFiles(app, keys)
     hub.toChannel(room.channelId, {
       type: 'message.deleted',
       data: { id: message.id, roomId: room.id },
     })
+    // Its replies lose their quote.
+    for (const id of replies) {
+      const reply = getMessage(db, id)
+      if (reply) hub.toChannel(room.channelId, { type: 'message.updated', data: reply })
+    }
     return { ok: true }
   })
+
+  /** Rewrites your own message's text. Its image or voice message stays as sent. */
+  app.patch(
+    '/messages/:id',
+    { config: { rateLimit: { max: 30, timeWindow: '10 seconds' } } },
+    async (request) => {
+      const user = currentUser(request)
+      const existing = getMessage(db, parse(idParams, request.params).id)
+      if (!existing) throw notFound('Message')
+      const { room, role } = roomAccess(request, existing.roomId)
+      if (existing.authorId !== user.id) throw forbidden('You can only edit your own messages')
+      checkCanWrite(room, role, user.id)
+      const body = parse(editBody, request.body).body.trim()
+      if (!body && !existing.file) {
+        throw new AppError(400, 'validation_error', 'Message cannot be empty')
+      }
+      if (body === existing.body) return { message: existing }
+      const message = editMessage(db, existing.id, {
+        body,
+        mentions: mentionsIn(body, room.channelId),
+      })
+      if (!message) throw notFound('Message')
+      hub.toChannel(room.channelId, { type: 'message.updated', data: message })
+      return { message }
+    },
+  )
+
+  /** Puts your emoji on a message. Doing it twice changes nothing. */
+  app.put(
+    '/messages/:id/reactions/:emoji',
+    { config: { rateLimit: { max: 40, timeWindow: '10 seconds' } } },
+    async (request) => {
+      const user = currentUser(request)
+      const { id, emoji } = parse(reactionParams, request.params)
+      const existing = getMessage(db, id)
+      if (!existing) throw notFound('Message')
+      const { room, role } = roomAccess(request, existing.roomId)
+      checkCanWrite(room, role, user.id)
+      if (
+        existing.reactions.length >= MAX_REACTIONS_PER_MESSAGE &&
+        !existing.reactions.some((reaction) => reaction.emoji === emoji)
+      ) {
+        throw new AppError(
+          400,
+          'too_many_reactions',
+          `A message can carry ${MAX_REACTIONS_PER_MESSAGE} different emoji`,
+        )
+      }
+      if (!addReaction(db, id, user.id, emoji)) return { message: existing }
+      const message = getMessage(db, id)
+      if (!message) throw notFound('Message')
+      hub.toChannel(room.channelId, { type: 'message.updated', data: message })
+      return { message }
+    },
+  )
+
+  /** Takes your emoji off a message. */
+  app.delete(
+    '/messages/:id/reactions/:emoji',
+    { config: { rateLimit: { max: 40, timeWindow: '10 seconds' } } },
+    async (request) => {
+      const user = currentUser(request)
+      const { id, emoji } = parse(reactionParams, request.params)
+      const existing = getMessage(db, id)
+      if (!existing) throw notFound('Message')
+      const { room } = roomAccess(request, existing.roomId)
+      if (!removeReaction(db, id, user.id, emoji)) return { message: existing }
+      const message = getMessage(db, id)
+      if (!message) throw notFound('Message')
+      hub.toChannel(room.channelId, { type: 'message.updated', data: message })
+      return { message }
+    },
+  )
 }

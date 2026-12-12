@@ -55,7 +55,8 @@ its own chat history and its own voice call.
 | `channel_members` | channel id, user id, role (`owner`, `admin`, `manager` or `member`), position (that user's dock order), joined_at, `voice_muted` (a manager closed their mic in the channel's calls), `timed_out_until` (read and listen only until then). At most one owner per channel |
 | `invites` | code, channel id, created_by, max_uses, uses, expires_at, revoked |
 | `rooms` | id, channel id, name, position, chat_enabled, created_at |
-| `messages` | id (ULID, sortable), room id, author id, body, created_at, edited_at |
+| `messages` | id (ULID, sortable), room id, author id, body, created_at, edited_at, reply_to_id (the message it answers; `NULL` once that one is deleted), mentions (JSON list of the user ids the body names) |
+| `message_reactions` | message id, user id, emoji, created_at. One row per person and emoji on a message |
 | `files` | id, room id, uploader id, message id (`NULL` until sent), kind (`image` or `audio`), mime, size, width, height, duration_ms, storage key, created_at. The bytes live in an S3 bucket (Cloudflare R2), not in the database |
 | `reports` | reporter, person reported, channel, message id and a copy of that message's text (`NULL` for a report on a person), reason (`harassment`, `hate`, `threat`, `sexual`, `child_safety`, `underage`, `spam`, `other`), created_at, resolved_at, outcome (`dismissed` or `actioned`), resolved_by. One open report per reporter and person |
 | `banned_emails` | lower-cased email of an account removed for abuse; it cannot sign up or be added again |
@@ -152,7 +153,10 @@ they did not exist.
 | `PATCH /api/rooms/:id` | admin | `{ name?, chatEnabled?, voiceEnabled?, position? }`; voice off ends the room's call |
 | `DELETE /api/rooms/:id` | admin | deletes the room and its messages, ends its call |
 | `GET /api/rooms/:id/messages?before=<id>&limit=50` | member | newest first, cursor paging |
-| `POST /api/rooms/:id/messages` | member | `{ body?, fileId? }` (body up to 4000 chars; at least one of the two); manager when the room's chat is off; 403 `timed_out` |
+| `POST /api/rooms/:id/messages` | member | `{ body?, fileId?, replyToId? }` (body up to 4000 chars; at least one of the first two); `replyToId` is a message in the same room, else 400 `invalid_reply`; manager when the room's chat is off; 403 `timed_out` |
+| `PATCH /api/messages/:id` | author | `{ body }` → `{ message }` with `editedAt` set; the same chat rules as posting; an unchanged body changes nothing |
+| `PUT /api/messages/:id/reactions/:emoji` | member | adds your emoji (one emoji, URL-encoded) → `{ message }`; the same chat rules as posting; 400 `too_many_reactions` past 20 different emoji on a message |
+| `DELETE /api/messages/:id/reactions/:emoji` | member | takes your emoji off → `{ message }` |
 | `DELETE /api/messages/:id` | member / manager | your own message, or (manager and up) one by someone ranked below you; its image or voice message is deleted from storage too |
 | `GET /api/features` | user | `{ files, maxBytes: { image, audio } }`: whether images and voice messages are on |
 | `POST /api/rooms/:id/files?width=&height=&durationMs=` | member | raw bytes with their `Content-Type` (WebP, JPEG, PNG or GIF up to 8 MB; WebM, Ogg or MP4 audio up to 3 MB) → `201 { file }`; same chat rules as posting; 10 a minute per session; 503 `files_off`, 413, 415, 429 `daily_limit`, 507 `user_storage_full` or `storage_full` (limits in DEPLOYMENT.md) |
@@ -310,6 +314,12 @@ These fill in details the table above leaves open.
     room sends `room.updated` for every room whose position changed;
     `room.deleted`: `{ id, channelId }`.
   - `message.*`: the full `Message` (`message.deleted` carries `{ id, roomId }`).
+    A `Message` carries `replyTo` (`{ id, authorId, body, fileKind }`, the
+    first 160 characters of the answered message, or `null`), `mentions`
+    (ids of the channel members its body names as `<@userId>`) and
+    `reactions` (`[{ emoji, userIds }]`, in the order each emoji was first
+    used). An edit, a reaction added or removed, and the deletion of the
+    message a reply answers each send `message.updated`.
   - `dock.updated`: `{ channelIds }` in the new order.
   - `user.updated`: `User`; `presence.online` / `presence.offline`:
     `{ userId }`. Initial online state comes from the members list.
