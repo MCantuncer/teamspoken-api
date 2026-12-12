@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
 import { addToChannel, announceJoin } from '../channels/membership.ts'
 import { checkCanInvite } from '../channels/moderation.ts'
+import { isBannedFrom } from '../db/bans.ts'
 import { getChannel, getChannelIcon, getRole, listMyChannels } from '../db/channels.ts'
 import {
   consumeInvite,
@@ -97,6 +98,9 @@ export async function inviteRoutes(app: FastifyInstance) {
         if (!invite) throw invalidInvite()
         if (getRole(db, invite.channel_id, user.id))
           return { joined: false, channelId: invite.channel_id }
+        if (isBannedFrom(db, invite.channel_id, user.id)) {
+          throw new AppError(403, 'banned', 'You can’t join this channel')
+        }
         const channelId = consumeInvite(db, params.code)
         if (!channelId) throw invalidInvite()
         addToChannel(db, channelId, user.id)

@@ -149,6 +149,9 @@ they did not exist.
 | `POST /api/channels/:id/members/:userId/stop-share` | manager | ends their screen share; 409 `not_in_call` |
 | `POST /api/channels/:id/members/:userId/move` | manager | `{ roomId }` → their app moves to that room's call; 409 `not_in_call` |
 | `DELETE /api/channels/:id/members/:userId` | member / manager | yourself: leave; someone ranked below you: kick |
+| `POST /api/channels/:id/members/:userId/ban` | admin | removes someone ranked below you and keeps them out: accepting any invite to the channel gives 403 `banned` |
+| `GET /api/channels/:id/bans` | admin | `{ bans: [{ user, bannedBy, bannedAt }] }`, newest first |
+| `DELETE /api/channels/:id/bans/:userId` | admin | lifts the ban; 404 when there was none |
 | `GET /api/channels/:id/invites` | admin | usable invites |
 | `POST /api/channels/:id/invites` | admin, or any member when `invitePolicy` is `everyone` | `{ maxUses?, expiresInHours? }` → `{ code, url }` |
 | `DELETE /api/channels/:id/invites/:code` | admin | revokes an invite |
@@ -161,7 +164,7 @@ they did not exist.
 | `PATCH /api/messages/:id` | author | `{ body }` → `{ message }` with `editedAt` set; the same chat rules as posting; an unchanged body changes nothing |
 | `PUT /api/messages/:id/reactions/:emoji` | member | adds your emoji (one emoji, URL-encoded) → `{ message }`; the same chat rules as posting; 400 `too_many_reactions` past 20 different emoji on a message |
 | `DELETE /api/messages/:id/reactions/:emoji` | member | takes your emoji off → `{ message }` |
-| `DELETE /api/messages/:id` | member / manager | your own message, or (manager and up) one by someone ranked below you; its image or voice message is deleted from storage too |
+| `DELETE /api/messages/:id` | member / manager | your own message: deleted for good. Manager and up, someone ranked below you: removed, so it stays in place with `removedAt` set and no text, mentions, reactions or file (`message.updated`), and a copy of its text goes to site admins for 30 days. Its image or voice message is deleted from storage either way. A removed message cannot be edited, answered, reacted to, reported (409 `message_removed`) or deleted by its author |
 | `GET /api/features` | user | `{ files, maxBytes: { image, audio } }`: whether images and voice messages are on |
 | `POST /api/rooms/:id/files?width=&height=&durationMs=` | member | raw bytes with their `Content-Type` (WebP, JPEG, PNG or GIF up to 8 MB; WebM, Ogg or MP4 audio up to 3 MB) → `201 { file }`; same chat rules as posting; 10 a minute per session; 503 `files_off`, 413, 415, 429 `daily_limit`, 507 `user_storage_full` or `storage_full` (limits in DEPLOYMENT.md) |
 | `GET /api/files/:id` | member | the file's bytes; a file not yet sent is visible only to its uploader; 300 a minute per session |
@@ -172,6 +175,7 @@ they did not exist.
 | `POST /api/admin/users/:id/sign-in-link` | site admin | `{ url, expiresAt }`: one use, 15 minutes |
 | `DELETE /api/admin/users/:id` | site admin | removes the account (not your own) and its messages |
 | `GET /api/admin/reports` | site admin | `{ people: [{ user, reports }] }`: open reports grouped by the person reported, newest first; each look is logged |
+| `GET /api/admin/removed-messages` | site admin | `{ messages }`: what managers and up removed in the last 30 days, with its text, newest first; each look is logged |
 | `DELETE /api/admin/users/:id/avatar` | site admin | takes a reported photo down |
 | `POST /api/admin/users/:id/hold` | site admin | `{ onHold }` → puts the account on hold or lifts it |
 | `POST /api/admin/users/:id/dismiss-reports` | site admin | closes their open reports and lifts their hold |

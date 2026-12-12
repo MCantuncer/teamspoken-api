@@ -26,6 +26,7 @@ test('a reply carries a quote of the message it answers', async (t) => {
     authorId: owner.user.id,
     body: 'Who is up for a match?',
     fileKind: null,
+    removed: false,
   })
 
   const listed = (await call(app, member.session, 'GET', `/api/rooms/${roomId}/messages`)).json()

@@ -1,6 +1,7 @@
 import type { Db } from './database.ts'
 import { type FileInfo, type FileRow, toFileInfo } from './files.ts'
 import { newId, toIso, toIsoOrNull } from './ids.ts'
+import { avatarUrl } from './users.ts'
 
 /** The message a reply answers, cut down to what a one-line quote needs. */
 export type ReplyPreview = {
@@ -10,6 +11,8 @@ export type ReplyPreview = {
   body: string
   /** What it carried besides text, so a quote of a bare image still says something. */
   fileKind: FileInfo['kind'] | null
+  /** It was removed by a moderator: its text is gone (body is empty). */
+  removed: boolean
 }
 
 /** One emoji on a message and who put it there, in the order they did. */
@@ -30,6 +33,11 @@ export type Message = {
   mentions: string[]
   /** In the order each emoji was first used. */
   reactions: Reaction[]
+  /**
+   * When a manager or above removed it; null while it stands. A removed message keeps its place
+   * and author but has no text, file, mentions or reactions.
+   */
+  removedAt: string | null
 }
 
 export const REPLY_PREVIEW_CHARS = 160
@@ -45,6 +53,8 @@ type MessageRow = {
   edited_at: number | null
   reply_to_id: string | null
   mentions: string
+  removed_at?: number | null
+  removed_by?: string | null
 }
 
 type Extras = {
@@ -73,6 +83,7 @@ const toMessage = (row: MessageRow, extras: Extras = {}): Message => ({
   replyTo: extras.replyTo ?? null,
   mentions: parseMentions(row.mentions),
   reactions: extras.reactions ?? [],
+  removedAt: toIsoOrNull(row.removed_at ?? null),
 })
 
 const marks = (ids: readonly string[]) => ids.map(() => '?').join(',')
@@ -94,9 +105,16 @@ function hydrate(db: Db, rows: MessageRow[]): Message[] {
     for (const quoted of db
       .prepare<
         string[],
-        { id: string; author_id: string; body: string; file_kind: FileInfo['kind'] | null }
+        {
+          id: string
+          author_id: string
+          body: string
+          file_kind: FileInfo['kind'] | null
+          removed: number
+        }
       >(
         `SELECT m.id, m.author_id, substr(m.body, 1, ${REPLY_PREVIEW_CHARS}) AS body,
+                m.removed_at IS NOT NULL AS removed,
                 (SELECT f.kind FROM files f WHERE f.message_id = m.id LIMIT 1) AS file_kind
          FROM messages m WHERE m.id IN (${marks(replyIds)})`,
       )
@@ -106,6 +124,7 @@ function hydrate(db: Db, rows: MessageRow[]): Message[] {
         authorId: quoted.author_id,
         body: quoted.body,
         fileKind: quoted.file_kind,
+        removed: quoted.removed === 1,
       })
   }
 
@@ -202,6 +221,114 @@ export function replyIdsOf(db: Db, id: string): string[] {
     .prepare<[string], { id: string }>('SELECT id FROM messages WHERE reply_to_id = ?')
     .all(id)
     .map((row) => row.id)
+}
+
+/** How long Speik's admins can read a removed message's text. */
+export const REMOVED_KEEP_MS = 30 * 24 * 60 * 60 * 1000
+
+/**
+ * A moderator removes someone's message: a copy of its text goes to `removed_messages` (for the
+ * Admin page), and the message keeps its place with no text, mentions, reactions or file. The
+ * file's row goes here; its bytes are the caller's to purge. Copies past REMOVED_KEEP_MS go too.
+ * Call inside a transaction.
+ */
+export function removeMessage(
+  db: Db,
+  message: Message,
+  input: { channelId: string; roomName: string; by: string },
+): void {
+  const now = Date.now()
+  db.prepare(
+    `INSERT INTO removed_messages
+       (message_id, channel_id, room_name, author_id, body, file_kind, sent_at, removed_by, removed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT DO NOTHING`,
+  ).run(
+    message.id,
+    input.channelId,
+    input.roomName,
+    message.authorId,
+    message.body,
+    message.file?.kind ?? null,
+    Date.parse(message.createdAt),
+    input.by,
+    now,
+  )
+  db.prepare(
+    `UPDATE messages SET body = '', mentions = '[]', removed_at = ?, removed_by = ? WHERE id = ?`,
+  ).run(now, input.by, message.id)
+  db.prepare('DELETE FROM message_reactions WHERE message_id = ?').run(message.id)
+  db.prepare('DELETE FROM files WHERE message_id = ?').run(message.id)
+  db.prepare('DELETE FROM removed_messages WHERE removed_at < ?').run(now - REMOVED_KEEP_MS)
+}
+
+export type RemovedMessage = {
+  messageId: string
+  channel: { id: string; name: string } | null
+  roomName: string
+  author: { id: string; nickname: string; avatarUrl: string | null; avatarSeed: number }
+  removedBy: { id: string; nickname: string } | null
+  body: string
+  fileKind: FileInfo['kind'] | null
+  sentAt: string
+  removedAt: string
+}
+
+/** Removed messages of the last REMOVED_KEEP_MS, newest removal first, for the Admin page. */
+export function listRemovedMessages(db: Db, limit = 100): RemovedMessage[] {
+  type Row = {
+    message_id: string
+    channel_id: string | null
+    channel_name: string | null
+    room_name: string
+    author_id: string
+    author_nickname: string
+    author_avatar_key: string | null
+    author_avatar_seed: number
+    removed_by: string | null
+    remover_nickname: string | null
+    body: string
+    file_kind: FileInfo['kind'] | null
+    sent_at: number
+    removed_at: number
+  }
+  return db
+    .prepare<[number, number], Row>(
+      `SELECT r.message_id, r.channel_id, c.name AS channel_name, r.room_name,
+              r.author_id, a.nickname AS author_nickname, a.avatar_key AS author_avatar_key,
+              a.avatar_seed AS author_avatar_seed,
+              r.removed_by, m.nickname AS remover_nickname,
+              r.body, r.file_kind, r.sent_at, r.removed_at
+       FROM removed_messages r
+       JOIN users a ON a.id = r.author_id
+       LEFT JOIN users m ON m.id = r.removed_by
+       LEFT JOIN channels c ON c.id = r.channel_id
+       WHERE r.removed_at >= ?
+       ORDER BY r.removed_at DESC
+       LIMIT ?`,
+    )
+    .all(Date.now() - REMOVED_KEEP_MS, limit)
+    .map((row) => ({
+      messageId: row.message_id,
+      channel:
+        row.channel_id && row.channel_name ? { id: row.channel_id, name: row.channel_name } : null,
+      roomName: row.room_name,
+      author: {
+        id: row.author_id,
+        nickname: row.author_nickname,
+        // Admins see a photo even while its owner is on hold, as on the reports.
+        avatarUrl: row.author_avatar_key ? avatarUrl(row.author_id, row.author_avatar_key) : null,
+        avatarSeed: row.author_avatar_seed,
+      },
+      removedBy:
+        row.removed_by && row.remover_nickname
+          ? { id: row.removed_by, nickname: row.remover_nickname }
+          : null,
+      body: row.body,
+      fileKind: row.file_kind,
+      sentAt: toIso(row.sent_at),
+      removedAt: toIso(row.removed_at),
+    }))
 }
 
 export function deleteMessage(db: Db, id: string): boolean {

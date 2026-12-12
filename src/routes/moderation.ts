@@ -1,12 +1,14 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { channelAccess, currentUser, outranks, requireUser } from '../auth/guards.ts'
+import { removeFromChannel } from '../channels/membership.ts'
 import {
   announceMember,
   scheduleTimeOutEnd,
   syncVoiceRights,
   voiceRoomOf,
 } from '../channels/moderation.ts'
+import { banFromChannel, listChannelBans, unbanFromChannel } from '../db/bans.ts'
 import { getMember, setTimedOutUntil, setVoiceMuted } from '../db/channels.ts'
 import { getRoom } from '../db/rooms.ts'
 import { badRequest, conflict, forbidden, notFound, parse } from '../errors.ts'
@@ -23,6 +25,7 @@ const timeOutBody = z.object({
   minutes: z.union([z.literal(10), z.literal(60), z.literal(1440)]).nullable(),
 })
 const moveBody = z.object({ roomId: z.string().min(1).max(64) })
+const channelParams = z.object({ id: z.string().min(1).max(64) })
 
 /**
  * Keeping a conversation civil. Managers, admins and the owner moderate the people ranked below
@@ -35,10 +38,10 @@ export async function moderationRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireUser)
 
   /** The channel, the moderator and the member they act on, who must rank below them. */
-  function target(request: FastifyRequest) {
+  function target(request: FastifyRequest, least: 'manager' | 'admin' = 'manager') {
     const me = currentUser(request)
     const params = parse(memberParams, request.params)
-    const { channel, role } = channelAccess(request, params.id, 'manager')
+    const { channel, role } = channelAccess(request, params.id, least)
     if (params.userId === me.id)
       throw badRequest('invalid_target', 'You cannot do this to yourself')
     const member = getMember(db, channel.id, params.userId)
@@ -103,6 +106,32 @@ export async function moderationRoutes(app: FastifyInstance) {
       { channelId: channel.id, by: me.id, userId: member.id, from: from.id, to: to.id },
       'member moved',
     )
+    return { ok: true }
+  })
+
+  /** Removes the member and keeps them out: no invite lets them back in until the ban is lifted. */
+  app.post('/channels/:id/members/:userId/ban', async (request) => {
+    const { me, channel, member } = target(request, 'admin')
+    banFromChannel(db, channel.id, member.id, me.id)
+    scheduleTimeOutEnd(app, channel.id, member.id, null)
+    removeFromChannel(app, channel.id, member.id, true, true)
+    app.log.info({ channelId: channel.id, by: me.id, userId: member.id }, 'member banned')
+    return { ok: true }
+  })
+
+  /** The people banned from the channel, newest first; for admins and the owner. */
+  app.get('/channels/:id/bans', async (request) => {
+    const { channel } = channelAccess(request, parse(channelParams, request.params).id, 'admin')
+    return { bans: listChannelBans(db, channel.id) }
+  })
+
+  /** Lifts a ban: they can join again with an invite. */
+  app.delete('/channels/:id/bans/:userId', async (request) => {
+    const me = currentUser(request)
+    const params = parse(memberParams, request.params)
+    const { channel } = channelAccess(request, params.id, 'admin')
+    if (!unbanFromChannel(db, channel.id, params.userId)) throw notFound('Ban')
+    app.log.info({ channelId: channel.id, by: me.id, userId: params.userId }, 'ban lifted')
     return { ok: true }
   })
 }

@@ -163,7 +163,12 @@ test('joining, kicking and deleting are announced to the right people', async (t
     `/api/channels/${app.channelId}/members/${member.user.id}`,
   )
   const left = await memberConn.events.next('member.left')
-  assert.deepEqual(left.data, { channelId: app.channelId, userId: member.user.id, kicked: true })
+  assert.deepEqual(left.data, {
+    channelId: app.channelId,
+    userId: member.user.id,
+    kicked: true,
+    banned: false,
+  })
   await ownerConn.events.next('member.left')
 
   const mainRoom = await loungeId(app, owner.session, app.channelId)
