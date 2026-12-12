@@ -153,6 +153,23 @@ test('one child safety report from an established account is enough for a hold',
   assert.equal((await post(app, bad.session, lounge, 'z')).statusCode, 201)
 })
 
+test('one underage report from an established account holds too', async (t) => {
+  const app = await setup(t)
+  const { admin, members, lounge } = await group(app, 2)
+  const [young, reporter] = members as [typeof admin, typeof admin]
+  const res = await call(
+    app,
+    reporter.session,
+    'POST',
+    `/api/channels/${app.channelId}/members/${young.user.id}/report`,
+    {
+      reason: 'underage',
+    },
+  )
+  assert.equal(res.statusCode, 201)
+  assert.equal((await post(app, young.session, lounge, 'hi')).statusCode, 403)
+})
+
 test('reports from brand-new accounts do not put anyone on hold, nor do any put an admin on hold', async (t) => {
   const app = await setup(t)
   const { admin, members, lounge } = await group(app, 1)

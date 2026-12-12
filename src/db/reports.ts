@@ -7,10 +7,14 @@ export const REPORT_REASONS = [
   'threat',
   'sexual',
   'child_safety',
+  'underage',
   'spam',
   'other',
 ] as const
 export type ReportReason = (typeof REPORT_REASONS)[number]
+
+/** Reasons that cannot wait for more reports: one from an established account holds the person. */
+export const URGENT_REASONS: readonly ReportReason[] = ['child_safety', 'underage']
 
 /**
  * Files a report. Returns false when the reporter already has an open report on this person:
@@ -170,13 +174,14 @@ export function resolveReports(
     .run(Date.now(), by, outcome, targetId).changes
 }
 
-/** True if an admin ever dismissed a child safety report this person filed. */
-export function hasFalseChildSafetyReport(db: Db, reporterId: string): boolean {
+/** True if an admin ever dismissed an urgent report (child safety, underage) this person filed. */
+export function hasFalseUrgentReport(db: Db, reporterId: string): boolean {
   return (
     db
       .prepare<[string], { one: number }>(
         `SELECT 1 AS one FROM reports
-         WHERE reporter_id = ? AND reason = 'child_safety' AND outcome = 'dismissed' LIMIT 1`,
+         WHERE reporter_id = ? AND reason IN ('child_safety', 'underage') AND outcome = 'dismissed'
+         LIMIT 1`,
       )
       .get(reporterId) !== undefined
   )
