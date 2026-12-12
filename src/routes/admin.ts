@@ -11,6 +11,7 @@ import {
   successorOf,
 } from '../db/channels.ts'
 import { fileKeysOfUploader } from '../db/files.ts'
+import { listRemovedMessages } from '../db/messages.ts'
 import { listOpenReports, resolveReports } from '../db/reports.ts'
 import { listRooms } from '../db/rooms.ts'
 import { deleteOtherSessions } from '../db/sessions.ts'
@@ -90,6 +91,17 @@ export async function adminRoutes(app: FastifyInstance) {
     const people = listOpenReports(db)
     app.log.info({ by: me.id, people: people.length }, 'reports viewed')
     return { people }
+  })
+
+  /**
+   * Messages managers and up removed in the last 30 days, with their text. Only here does anyone
+   * see it again, and each look is logged.
+   */
+  app.get('/admin/removed-messages', async (request) => {
+    const me = currentUser(request)
+    const messages = listRemovedMessages(db)
+    app.log.info({ by: me.id, messages: messages.length }, 'removed messages viewed')
+    return { messages }
   })
 
   /** Puts an account on hold (reads and listens only), or lifts the hold. */

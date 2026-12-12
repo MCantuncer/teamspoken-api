@@ -48,6 +48,7 @@ export function removeFromChannel(
   channelId: string,
   userId: string,
   kicked: boolean,
+  banned = false,
 ) {
   const { db, hub, voice } = app
   const recipients = memberIds(db, channelId)
@@ -59,7 +60,7 @@ export function removeFromChannel(
   for (const roomId of voiceRooms) {
     hub.toChannel(channelId, { type: 'voice.left', data: { channelId, roomId, userId } })
   }
-  hub.toUsers(recipients, { type: 'member.left', data: { channelId, userId, kicked } })
+  hub.toUsers(recipients, { type: 'member.left', data: { channelId, userId, kicked, banned } })
 
   disconnectFromVoice(app.config, voiceRooms, userId)
     .then((failed) => {

@@ -17,7 +17,10 @@ export type ServerEvent =
   | { type: 'dock.updated'; data: { channelIds: string[] } }
   | { type: 'member.joined'; data: { channelId: string; member: MemberWithPresence } }
   | { type: 'member.updated'; data: { channelId: string; member: MemberWithPresence } }
-  | { type: 'member.left'; data: { channelId: string; userId: string; kicked: boolean } }
+  | {
+      type: 'member.left'
+      data: { channelId: string; userId: string; kicked: boolean; banned: boolean }
+    }
   | { type: 'room.created'; data: RoomWithVoice }
   | { type: 'room.updated'; data: RoomWithVoice }
   | { type: 'room.deleted'; data: { id: string; channelId: string } }

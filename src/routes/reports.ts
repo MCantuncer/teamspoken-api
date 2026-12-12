@@ -13,7 +13,7 @@ import {
   URGENT_REASONS,
 } from '../db/reports.ts'
 import { heldAt, isSiteAdmin, siteAdminIds } from '../db/users.ts'
-import { badRequest, notFound, parse } from '../errors.ts'
+import { badRequest, conflict, notFound, parse } from '../errors.ts'
 import { announceReports, isNewAccount, setOnHold } from '../safety/holds.ts'
 
 const idParams = z.object({ id: z.string().min(1).max(64) })
@@ -96,6 +96,9 @@ export async function reportRoutes(app: FastifyInstance) {
     const message = getMessage(db, parse(idParams, request.params).id)
     if (!message) throw notFound('Message')
     const { room } = roomAccess(request, message.roomId)
+    // Already removed, and its copy is with Speik's admins.
+    if (message.removedAt)
+      throw conflict('message_removed', 'A moderator already removed this message')
     const result = file(me.id, {
       targetId: message.authorId,
       channelId: room.channelId,

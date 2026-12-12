@@ -180,7 +180,7 @@ test('stop share and move reach only the person, and only while they are in a ca
   })
 })
 
-test('managers delete messages of people below them; everyone deletes their own', async (t) => {
+test('managers remove messages of people below them; everyone deletes their own', async (t) => {
   const app = await setup(t)
   const { owner, manager, member, other } = await crew(app)
   const roomId = await loungeId(app, member.session, app.channelId)
@@ -197,10 +197,165 @@ test('managers delete messages of people below them; everyone deletes their own'
   assert.equal((await remove(manager, byMember)).statusCode, 200)
   assert.equal((await remove(other, byOther)).statusCode, 200)
   assert.equal((await remove(owner, byOther)).statusCode, 404)
+  // Removing again changes nothing; the author cannot wipe the trace.
+  assert.equal((await remove(owner, byMember)).statusCode, 200)
+  assert.equal((await remove(member, byMember)).statusCode, 403)
   const left = (await call(app, owner.session, 'GET', `/api/rooms/${roomId}/messages`)).json()
     .messages
   assert.deepEqual(
-    left.map((message: { id: string }) => message.id),
-    [byOwner],
+    left.map((message: { id: string; removedAt: string | null }) => [
+      message.id,
+      !!message.removedAt,
+    ]),
+    [
+      [byMember, true],
+      [byOwner, false],
+    ],
+  )
+})
+
+test('a removed message keeps its place, loses its text, and a copy goes to site admins', async (t) => {
+  const app = await setup(t)
+  const { owner, manager, member, other } = await crew(app)
+  const roomId = await loungeId(app, member.session, app.channelId)
+  const post = async (by: Account, body: object) =>
+    (await call(app, by.session, 'POST', `/api/rooms/${roomId}/messages`, body)).json().message
+  const nasty = await post(member, { body: `spam for <@${other.user.id}>` })
+  const answer = await post(other, { body: 'stop', replyToId: nasty.id })
+  await call(
+    app,
+    other.session,
+    'PUT',
+    `/api/messages/${nasty.id}/reactions/${encodeURIComponent('👎')}`,
+  )
+
+  const socket = await connect(app, other.session)
+  assert.equal(
+    (await call(app, manager.session, 'DELETE', `/api/messages/${nasty.id}`)).statusCode,
+    200,
+  )
+  const event = await socket.next('message.updated')
+  assert.equal(event?.data.id, nasty.id)
+
+  const listed = (await call(app, other.session, 'GET', `/api/rooms/${roomId}/messages`)).json()
+    .messages
+  const removed = listed.find((message: { id: string }) => message.id === nasty.id)
+  assert.equal(removed.body, '')
+  assert.deepEqual(removed.mentions, [])
+  assert.deepEqual(removed.reactions, [])
+  assert.ok(removed.removedAt)
+  const reply = listed.find((message: { id: string }) => message.id === answer.id)
+  assert.deepEqual(reply.replyTo, {
+    id: nasty.id,
+    authorId: member.user.id,
+    body: '',
+    fileKind: null,
+    removed: true,
+  })
+
+  // Nobody edits, answers, reacts to or reports it any more.
+  assert.equal(
+    (await call(app, member.session, 'PATCH', `/api/messages/${nasty.id}`, { body: 'x' }))
+      .statusCode,
+    403,
+  )
+  assert.equal(
+    (
+      await call(app, other.session, 'POST', `/api/rooms/${roomId}/messages`, {
+        body: 'x',
+        replyToId: nasty.id,
+      })
+    ).statusCode,
+    400,
+  )
+  assert.equal(
+    (
+      await call(
+        app,
+        other.session,
+        'PUT',
+        `/api/messages/${nasty.id}/reactions/${encodeURIComponent('👍')}`,
+      )
+    ).statusCode,
+    403,
+  )
+  assert.equal(
+    (await call(app, other.session, 'POST', `/api/messages/${nasty.id}/report`, { reason: 'spam' }))
+      .statusCode,
+    409,
+  )
+
+  // Only site admins read the copy.
+  assert.equal(
+    (await call(app, manager.session, 'GET', '/api/admin/removed-messages')).statusCode,
+    404,
+  )
+  const copies = (await call(app, owner.session, 'GET', '/api/admin/removed-messages')).json()
+    .messages
+  assert.equal(copies.length, 1)
+  assert.equal(copies[0].messageId, nasty.id)
+  assert.equal(copies[0].body, `spam for <@${other.user.id}>`)
+  assert.equal(copies[0].author.id, member.user.id)
+  assert.equal(copies[0].removedBy.nickname, 'Manager')
+  assert.equal(copies[0].roomName, 'Lounge')
+  assert.equal(copies[0].channel.id, app.channelId)
+})
+
+test('admins ban: the person is removed and no invite lets them back until unbanned', async (t) => {
+  const app = await setup(t)
+  const { owner, admin, manager, member } = await crew(app)
+  const ban = (by: Account, target: Account) =>
+    call(app, by.session, 'POST', memberUrl(app, target, 'ban'))
+
+  assert.equal((await ban(manager, member)).statusCode, 403)
+  assert.equal((await ban(admin, owner)).statusCode, 403)
+  const socket = await connect(app, member.session)
+  assert.equal((await ban(admin, member)).statusCode, 200)
+  const left = await socket.next('member.left')
+  assert.deepEqual(left?.data, {
+    channelId: app.channelId,
+    userId: member.user.id,
+    kicked: true,
+    banned: true,
+  })
+  assert.equal(await memberOf(app, owner.session, member), undefined)
+
+  assert.equal(
+    (await call(app, manager.session, 'GET', `/api/channels/${app.channelId}/bans`)).statusCode,
+    403,
+  )
+  const bans = (await call(app, admin.session, 'GET', `/api/channels/${app.channelId}/bans`)).json()
+    .bans
+  assert.equal(bans.length, 1)
+  assert.equal(bans[0].user.id, member.user.id)
+  assert.equal(bans[0].bannedBy.nickname, 'Admin')
+
+  const code = await invite(app, owner.session, app.channelId)
+  const refused = await call(app, member.session, 'POST', `/api/invites/${code}/accept`)
+  assert.equal(refused.statusCode, 403)
+  assert.equal(refused.json().error.code, 'banned')
+
+  const unban = await call(
+    app,
+    admin.session,
+    'DELETE',
+    `/api/channels/${app.channelId}/bans/${member.user.id}`,
+  )
+  assert.equal(unban.statusCode, 200)
+  assert.equal(
+    (
+      await call(
+        app,
+        admin.session,
+        'DELETE',
+        `/api/channels/${app.channelId}/bans/${member.user.id}`,
+      )
+    ).statusCode,
+    404,
+  )
+  // The refused try did not spend the invite.
+  assert.equal(
+    (await call(app, member.session, 'POST', `/api/invites/${code}/accept`)).statusCode,
+    201,
   )
 })

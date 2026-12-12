@@ -23,6 +23,7 @@ import {
   lastMessageAt,
   listMessages,
   MAX_REACTIONS_PER_MESSAGE,
+  removeMessage,
   removeReaction,
   replyIdsOf,
 } from '../db/messages.ts'
@@ -190,7 +191,8 @@ export async function roomRoutes(app: FastifyInstance) {
       const { room, role } = roomAccess(request, roomId(request.params))
       checkCanWrite(room, role, user.id)
       const { body, fileId, replyToId } = parse(messageBody, request.body)
-      if (replyToId !== undefined && getMessage(db, replyToId)?.roomId !== room.id) {
+      const answered = replyToId === undefined ? undefined : getMessage(db, replyToId)
+      if (replyToId !== undefined && (answered?.roomId !== room.id || answered.removedAt)) {
         throw new AppError(400, 'invalid_reply', 'That message is no longer here')
       }
       checkSlowMode(room, role, user.id)
@@ -257,34 +259,45 @@ export async function roomRoutes(app: FastifyInstance) {
   })
 
   /**
-   * Deletes a message: your own, or, for managers and up, anyone's who ranks below you (someone
-   * who has left the channel counts as a member).
+   * Deletes your own message, for good. Managers and up remove someone else's (anyone ranked below
+   * them; someone who has left counts as a member): it stays in place as "Message removed" with no
+   * text or file, and a copy of its text goes to Speik's admins.
    */
   app.delete('/messages/:id', async (request) => {
     const user = currentUser(request)
     const message = getMessage(db, parse(idParams, request.params).id)
     if (!message) throw notFound('Message')
     const { room, role } = roomAccess(request, message.roomId)
+    const keys = fileKeysOfMessage(db, message.id)
+    const replies = replyIdsOf(db, message.id)
     if (message.authorId !== user.id) {
       const authorRole = getRole(db, room.channelId, message.authorId) ?? 'member'
       if (!atLeast(role, 'manager') || !outranks(role, authorRole)) {
         throw forbidden('You cannot delete this message')
       }
+      if (message.removedAt) return { ok: true }
+      db.transaction(() =>
+        removeMessage(db, message, { channelId: room.channelId, roomName: room.name, by: user.id }),
+      )()
+      purgeFiles(app, keys)
       app.log.info(
         { channelId: room.channelId, by: user.id, messageId: message.id },
-        'message deleted',
+        'message removed by a moderator',
       )
+      const removed = getMessage(db, message.id)
+      if (removed) hub.toChannel(room.channelId, { type: 'message.updated', data: removed })
+    } else {
+      // A removed message stays as it is: its author cannot wipe the trace.
+      if (message.removedAt) throw forbidden('A moderator removed this message')
+      // The attached image or voice message goes too: its row with the message, its bytes after.
+      deleteMessage(db, message.id)
+      purgeFiles(app, keys)
+      hub.toChannel(room.channelId, {
+        type: 'message.deleted',
+        data: { id: message.id, roomId: room.id },
+      })
     }
-    // The attached image or voice message goes too: its row with the message, its bytes after.
-    const keys = fileKeysOfMessage(db, message.id)
-    const replies = replyIdsOf(db, message.id)
-    deleteMessage(db, message.id)
-    purgeFiles(app, keys)
-    hub.toChannel(room.channelId, {
-      type: 'message.deleted',
-      data: { id: message.id, roomId: room.id },
-    })
-    // Its replies lose their quote.
+    // Its replies' quotes change: gone, or "Message removed".
     for (const id of replies) {
       const reply = getMessage(db, id)
       if (reply) hub.toChannel(room.channelId, { type: 'message.updated', data: reply })
@@ -302,6 +315,7 @@ export async function roomRoutes(app: FastifyInstance) {
       if (!existing) throw notFound('Message')
       const { room, role } = roomAccess(request, existing.roomId)
       if (existing.authorId !== user.id) throw forbidden('You can only edit your own messages')
+      if (existing.removedAt) throw forbidden('A moderator removed this message')
       checkCanWrite(room, role, user.id)
       const body = parse(editBody, request.body).body.trim()
       if (!body && !existing.file) {
@@ -329,6 +343,7 @@ export async function roomRoutes(app: FastifyInstance) {
       if (!existing) throw notFound('Message')
       const { room, role } = roomAccess(request, existing.roomId)
       checkCanWrite(room, role, user.id)
+      if (existing.removedAt) throw forbidden('A moderator removed this message')
       if (
         existing.reactions.length >= MAX_REACTIONS_PER_MESSAGE &&
         !existing.reactions.some((reaction) => reaction.emoji === emoji)
