@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { atLeast } from '../auth/guards.ts'
-import { type ChannelMember, type ChannelRole, getMember } from '../db/channels.ts'
+import { type Channel, type ChannelMember, type ChannelRole, getMember } from '../db/channels.ts'
 import type { Db } from '../db/database.ts'
 import type { Room } from '../db/rooms.ts'
 import { listRooms } from '../db/rooms.ts'
@@ -22,6 +22,22 @@ export function checkCanWrite(db: Db, room: Room, role: ChannelRole, userId: str
     throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
   }
   if (getMember(db, room.channelId, userId)?.timedOutUntil) {
+    throw new AppError(403, 'timed_out', 'You are timed out for now')
+  }
+}
+
+/**
+ * Inviting, for a member below Admin: only when the channel lets everyone invite, and not while
+ * they are timed out or on hold (an invite brings people in, which is writing of a kind).
+ */
+export function checkCanInvite(db: Db, channel: Channel, userId: string) {
+  if (channel.invitePolicy !== 'everyone') {
+    throw new AppError(403, 'forbidden', 'Only channel admins and the owner can invite here')
+  }
+  if (heldAt(db, userId) !== null) {
+    throw new AppError(403, 'on_hold', 'Your account is on hold while a report is reviewed')
+  }
+  if (getMember(db, channel.id, userId)?.timedOutUntil) {
     throw new AppError(403, 'timed_out', 'You are timed out for now')
   }
 }

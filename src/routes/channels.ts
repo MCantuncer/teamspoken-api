@@ -8,6 +8,7 @@ import {
   addMember,
   createChannelWithLounge,
   deleteChannel,
+  getChannelIcon,
   getMember,
   listMembers,
   listMyChannels,
@@ -46,11 +47,18 @@ const patchChannelBody = z
     // null goes back to initials derived from the name
     initials: initialsSchema.nullable().optional(),
     color: colorSchema.optional(),
+    invitePolicy: z.enum(['admins', 'everyone']).optional(),
+    // Up to 6 hours, as Discord allows; the app offers a few steps (off, 5 s … 5 min).
+    slowModeSeconds: z
+      .number()
+      .int()
+      .min(0)
+      .max(6 * 60 * 60)
+      .optional(),
   })
-  .refine(
-    (body) => body.name !== undefined || body.initials !== undefined || body.color !== undefined,
-    { message: 'Nothing to update' },
-  )
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'Nothing to update',
+  })
 
 const patchMemberBody = z.object({ role: z.enum(['owner', 'admin', 'manager', 'member']) })
 
@@ -109,6 +117,8 @@ export async function channelRoutes(app: FastifyInstance) {
     const recipients = memberIds(db, channel.id)
     const roomIds = listRooms(db, channel.id).map((room) => room.id)
     const keys = fileKeysOf(app, roomIds)
+    const icon = getChannelIcon(db, channel.id)
+    if (icon) keys.push(icon.key)
     deleteChannel(db, channel.id)
     purgeFiles(app, keys)
     endVoiceCalls(app, roomIds)

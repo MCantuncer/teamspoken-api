@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { channelAccess, currentUser, requireUser } from '../auth/guards.ts'
+import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
 import { addToChannel, announceJoin } from '../channels/membership.ts'
-import { getChannel, getRole, listMyChannels } from '../db/channels.ts'
+import { checkCanInvite } from '../channels/moderation.ts'
+import { getChannel, getChannelIcon, getRole, listMyChannels } from '../db/channels.ts'
 import {
   consumeInvite,
   createInvite,
@@ -11,7 +12,8 @@ import {
   listUsableInvites,
   revokeInvite,
 } from '../db/invites.ts'
-import { badRequest, notFound, parse } from '../errors.ts'
+import { AppError, badRequest, notFound, parse } from '../errors.ts'
+import { sendIcon } from './files.ts'
 
 const HOUR_MS = 60 * 60 * 1000
 
@@ -48,10 +50,34 @@ export async function inviteRoutes(app: FastifyInstance) {
       const invite = findUsableInvite(db, params.code)
       const channel = invite && getChannel(db, invite.channel_id)
       if (!channel) return { valid: false, channel: null }
+      const icon = getChannelIcon(db, channel.id)
       return {
         valid: true,
-        channel: { name: channel.name, initials: channel.initials, color: channel.color },
+        channel: {
+          // Seeds the channel's colour tile, so it looks as it will inside.
+          id: channel.id,
+          name: channel.name,
+          initials: channel.initials,
+          color: channel.color,
+          // Whoever holds a usable invite may see the channel's icon, signed in or not.
+          iconUrl: icon
+            ? `/api/invites/${encodeURIComponent(params.code)}/icon?v=${encodeURIComponent(icon.key.split('/').pop() ?? '')}`
+            : null,
+        },
       }
+    },
+  )
+
+  app.get(
+    '/invites/:code/icon',
+    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const params = parse(codeParams, request.params)
+      const invite = findUsableInvite(db, params.code)
+      const icon = invite && getChannelIcon(db, invite.channel_id)
+      const bytes = icon && app.files ? await app.files.get(icon.key) : null
+      if (!icon || !bytes) throw new AppError(404, 'not_found', 'Icon not found')
+      return sendIcon(reply, icon.mime, bytes, 'public, max-age=3600')
     },
   )
 
@@ -99,7 +125,9 @@ export async function inviteRoutes(app: FastifyInstance) {
   app.post('/channels/:id/invites', { preHandler: requireUser }, async (request, reply) => {
     const user = currentUser(request)
     const { id } = parse(channelParams, request.params)
-    const { channel } = channelAccess(request, id, 'admin')
+    const { channel, role } = channelAccess(request, id)
+    // Admins and the owner always; other members when the channel lets everyone invite.
+    if (!atLeast(role, 'admin')) checkCanInvite(db, channel, user.id)
     const { maxUses, expiresInHours } = parse(createInviteBody, request.body)
     const inviteCode = createInvite(db, {
       channelId: channel.id,

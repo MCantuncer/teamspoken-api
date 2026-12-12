@@ -1,8 +1,9 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { currentUser, requireUser, roomAccess } from '../auth/guards.ts'
+import { channelAccess, currentUser, requireUser, roomAccess } from '../auth/guards.ts'
 import { SESSION_COOKIE } from '../auth/session.ts'
 import { checkCanWrite } from '../channels/moderation.ts'
+import { type ChannelRole, getChannel, getChannelIcon, setChannelIcon } from '../db/channels.ts'
 import {
   countUpload,
   createFile,
@@ -13,6 +14,7 @@ import {
   uploadsToday,
   userFileBytes,
 } from '../db/files.ts'
+import { newId } from '../db/ids.ts'
 import { getRoom } from '../db/rooms.ts'
 import { AppError, parse } from '../errors.ts'
 import { ALLOWED, isMime, MAX_BYTES, matchesType } from '../files/sniff.ts'
@@ -20,6 +22,28 @@ import { isNewAccount } from '../safety/holds.ts'
 
 const roomParams = z.object({ id: z.string().min(1).max(64) })
 const fileParams = z.object({ id: z.string().min(1).max(64) })
+const channelParams = z.object({ id: z.string().min(1).max(64) })
+
+/** Channel icons: still images only. The app sends a 256 px square WebP, a few dozen KB. */
+const ICON_TYPES = ['image/webp', 'image/png', 'image/jpeg'] as const
+const ICON_MAX_BYTES = 512 * 1024
+const ICON_EXT: Record<(typeof ICON_TYPES)[number], string> = {
+  'image/webp': 'webp',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+}
+
+/** Sends an image's bytes with the headers that keep it an image (never a page or a script). */
+export function sendIcon(reply: FastifyReply, mime: string, bytes: Uint8Array, cache: string) {
+  return reply
+    .header('Content-Type', mime)
+    .header('Content-Length', String(bytes.byteLength))
+    .header('X-Content-Type-Options', 'nosniff')
+    .header('Content-Disposition', 'inline')
+    .header('Content-Security-Policy', "default-src 'none'; sandbox")
+    .header('Cache-Control', cache)
+    .send(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+}
 const dimension = z.coerce.number().int().min(1).max(20_000)
 const uploadQuery = z.object({
   width: dimension.optional(),
@@ -170,4 +194,80 @@ export async function fileRoutes(app: FastifyInstance) {
       )
     },
   )
+
+  /**
+   * The channel's icon, for admins and the owner: the image's bytes as the body, its type as
+   * Content-Type. Replaces the one before (deleted from storage).
+   */
+  app.put(
+    '/channels/:id/icon',
+    {
+      bodyLimit: LARGEST,
+      config: {
+        allowNonJson: true,
+        rateLimit: { max: 10, timeWindow: '10 minutes', keyGenerator: perSession },
+      },
+    },
+    async (request) => {
+      const { channel, role } = channelAccess(
+        request,
+        parse(channelParams, request.params).id,
+        'admin',
+      )
+      if (!files) throw new AppError(503, 'files_off', 'Images are not set up on this server')
+      const mime = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ?? ''
+      const iconType = ICON_TYPES.find((type) => type === mime)
+      if (!iconType)
+        throw new AppError(415, 'unsupported_media_type', 'Use a PNG, JPEG or WebP image')
+      const body = request.body
+      if (!(body instanceof Uint8Array) || body.byteLength === 0)
+        throw new AppError(400, 'empty_file', 'The file is empty')
+      if (body.byteLength > ICON_MAX_BYTES)
+        throw new AppError(413, 'payload_too_large', 'Icons can be up to 512 KB')
+      if (!matchesType(body, iconType))
+        throw new AppError(415, 'unsupported_media_type', 'The file is not what its type says')
+      const key = `channel-icons/${channel.id}/${newId()}.${ICON_EXT[iconType]}`
+      try {
+        await files.put(key, body, iconType)
+      } catch (error) {
+        request.log.error({ err: error }, 'icon upload to storage failed')
+        throw new AppError(502, 'storage_failed', 'The icon could not be stored. Try again.')
+      }
+      const previous = setChannelIcon(db, channel.id, { key, mime: iconType })
+      if (previous) void files.delete(previous).catch(() => {})
+      return announceChannel(channel.id, role)
+    },
+  )
+
+  app.delete('/channels/:id/icon', async (request) => {
+    const { channel, role } = channelAccess(
+      request,
+      parse(channelParams, request.params).id,
+      'admin',
+    )
+    const previous = setChannelIcon(db, channel.id, null)
+    if (previous && files) void files.delete(previous).catch(() => {})
+    return announceChannel(channel.id, role)
+  })
+
+  /** Members only. Each upload has its own address (`?v=`), so a browser may keep it for good. */
+  app.get(
+    '/channels/:id/icon',
+    { config: { rateLimit: { max: 300, timeWindow: '1 minute', keyGenerator: perSession } } },
+    async (request, reply) => {
+      const { channel } = channelAccess(request, parse(channelParams, request.params).id)
+      const icon = getChannelIcon(db, channel.id)
+      const bytes = icon && files ? await files.get(icon.key) : null
+      if (!icon || !bytes) throw new AppError(404, 'not_found', 'Icon not found')
+      return sendIcon(reply, icon.mime, bytes, 'private, max-age=31536000, immutable')
+    },
+  )
+
+  /** Tells the channel its icon changed; answers with the channel as the caller sees it. */
+  const announceChannel = (channelId: string, role: ChannelRole) => {
+    const channel = getChannel(db, channelId)
+    if (!channel) throw new AppError(404, 'not_found', 'Channel not found')
+    app.hub.toChannel(channel.id, { type: 'channel.updated', data: channel })
+    return { channel: { ...channel, role } }
+  }
 }

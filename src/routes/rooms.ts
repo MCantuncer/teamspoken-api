@@ -11,13 +11,14 @@ import {
 import { endVoiceCalls } from '../channels/membership.ts'
 import { checkCanWrite as checkWrite, voiceRightsOf } from '../channels/moderation.ts'
 import type { ChannelRole } from '../db/channels.ts'
-import { getMember, getRole } from '../db/channels.ts'
+import { getChannel, getMember, getRole } from '../db/channels.ts'
 import { attachFile, fileKeysOfMessage, getFile, toFileInfo } from '../db/files.ts'
 import {
   countMessagesSince,
   createMessage,
   deleteMessage,
   getMessage,
+  lastMessageAt,
   listMessages,
 } from '../db/messages.ts'
 import { createRoom, deleteRoom, listRooms, moveRoom, type Room, updateRoom } from '../db/rooms.ts'
@@ -77,6 +78,25 @@ export async function roomRoutes(app: FastifyInstance) {
   const checkCanWrite = (room: Room, role: ChannelRole, userId: string) =>
     checkWrite(db, room, role, userId)
   const roomId = (params: unknown) => parse(idParams, params).id
+
+  /** Slow mode: a member waits the channel's seconds between messages in a room. */
+  const checkSlowMode = (room: Room, role: ChannelRole, userId: string) => {
+    if (atLeast(role, 'manager')) return
+    const seconds = getChannel(db, room.channelId)?.slowModeSeconds ?? 0
+    if (!seconds) return
+    const now = Date.now()
+    const last = lastMessageAt(db, userId, room.id, now - seconds * 1000)
+    if (last === undefined) return
+    const retryAfter = Math.max(1, Math.ceil((last + seconds * 1000 - now) / 1000))
+    throw new AppError(
+      429,
+      'slow_mode',
+      `Slow mode is on. You can write again in ${retryAfter} s.`,
+      {
+        retryAfter,
+      },
+    )
+  }
 
   app.get('/channels/:id/rooms', async (request) => {
     const { channel } = channelAccess(request, roomId(request.params))
@@ -138,6 +158,7 @@ export async function roomRoutes(app: FastifyInstance) {
       const { room, role } = roomAccess(request, roomId(request.params))
       checkCanWrite(room, role, user.id)
       const { body, fileId } = parse(messageBody, request.body)
+      checkSlowMode(room, role, user.id)
       if (
         isNewAccount(app, user.id) &&
         countMessagesSince(db, user.id, Date.now() - 60_000) >= NEW_ACCOUNT_MESSAGES_PER_MINUTE
