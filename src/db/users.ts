@@ -5,6 +5,10 @@ export type User = {
   id: string
   nickname: string
   color: string
+  /** Their photo (`/api/users/:id/avatar?v=…`), or null for their portrait tile. */
+  avatarUrl: string | null
+  /** Picks the portrait tile's light: 0 is the one drawn from the id, others a chosen reroll. */
+  avatarSeed: number
   createdAt: string
 }
 
@@ -12,13 +16,26 @@ export type UserRow = {
   id: string
   nickname: string
   color: string
+  avatar_key: string | null
+  avatar_seed: number
+  held_at: number | null
   created_at: number
 }
 
+/** The photo's address; `v` (the key's last part) changes with every upload, so it may be cached. */
+export const avatarUrl = (userId: string, key: string) =>
+  `/api/users/${encodeURIComponent(userId)}/avatar?v=${encodeURIComponent(key.split('/').pop() ?? '')}`
+
+/**
+ * A person as others see them. While an account is on hold (a report is being reviewed) its photo
+ * is not shown: everyone sees the portrait tile until a site admin decides.
+ */
 export const toUser = (row: UserRow): User => ({
   id: row.id,
   nickname: row.nickname,
   color: row.color,
+  avatarUrl: row.avatar_key && row.held_at === null ? avatarUrl(row.id, row.avatar_key) : null,
+  avatarSeed: row.avatar_seed,
   createdAt: toIso(row.created_at),
 })
 
@@ -77,6 +94,9 @@ export function createUser(db: Db, input: { nickname: string; color: string }): 
     id: newId(),
     nickname: input.nickname,
     color: input.color,
+    avatar_key: null,
+    avatar_seed: 0,
+    held_at: null,
     created_at: Date.now(),
   }
   db.prepare(
@@ -93,7 +113,11 @@ export function createUser(db: Db, input: { nickname: string; color: string }): 
 export function updateUser(
   db: Db,
   id: string,
-  patch: { nickname?: string | undefined; color?: string | undefined },
+  patch: {
+    nickname?: string | undefined
+    color?: string | undefined
+    avatarSeed?: number | undefined
+  },
 ): User | undefined {
   if (patch.nickname !== undefined) {
     db.prepare('UPDATE users SET nickname = ?, nickname_key = ? WHERE id = ?').run(
@@ -105,7 +129,41 @@ export function updateUser(
   if (patch.color !== undefined) {
     db.prepare('UPDATE users SET color = ? WHERE id = ?').run(patch.color, id)
   }
+  if (patch.avatarSeed !== undefined) {
+    db.prepare('UPDATE users SET avatar_seed = ? WHERE id = ?').run(patch.avatarSeed, id)
+  }
   return getUser(db, id)
+}
+
+/** Where a person's photo is kept in file storage, with its type and hold; undefined: no photo. */
+export function getAvatar(
+  db: Db,
+  userId: string,
+): { key: string; mime: string; held: boolean } | undefined {
+  const row = db
+    .prepare<
+      [string],
+      { avatar_key: string | null; avatar_mime: string | null; held_at: number | null }
+    >('SELECT avatar_key, avatar_mime, held_at FROM users WHERE id = ?')
+    .get(userId)
+  return row?.avatar_key && row.avatar_mime
+    ? { key: row.avatar_key, mime: row.avatar_mime, held: row.held_at !== null }
+    : undefined
+}
+
+/** Sets or clears the person's photo; returns the key it replaced, to delete from storage. */
+export function setAvatar(
+  db: Db,
+  userId: string,
+  avatar: { key: string; mime: string } | null,
+): string | null {
+  const previous = getAvatar(db, userId)?.key ?? null
+  db.prepare('UPDATE users SET avatar_key = ?, avatar_mime = ? WHERE id = ?').run(
+    avatar?.key ?? null,
+    avatar?.mime ?? null,
+    userId,
+  )
+  return previous
 }
 
 /** Key used for case-insensitive email uniqueness. */
@@ -255,12 +313,13 @@ type AdminUserRow = UserRow & {
   email: string | null
   email_verified_at: number | null
   site_admin: number
-  held_at: number | null
   channels: number
 }
 
 const toAdminUser = (row: AdminUserRow): AdminUser => ({
   ...toUser(row),
+  // Site admins see the photo even while the account is on hold: it may be what was reported.
+  avatarUrl: row.avatar_key ? avatarUrl(row.id, row.avatar_key) : null,
   email: row.email,
   emailVerified: row.email_verified_at !== null,
   siteAdmin: row.site_admin === 1,

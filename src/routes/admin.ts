@@ -20,7 +20,10 @@ import {
   countSiteAdmins,
   deleteUser,
   getAdminUser,
+  getAvatar,
+  getUser,
   listAdminUsers,
+  setAvatar,
   setSiteAdmin,
   siteAdminIds,
 } from '../db/users.ts'
@@ -114,6 +117,24 @@ export async function adminRoutes(app: FastifyInstance) {
     return { ok: true }
   })
 
+  /**
+   * Takes a reported photo down: the person goes back to their portrait tile, everyone is told, and
+   * the bytes leave storage. They may upload another.
+   */
+  app.delete('/admin/users/:id/avatar', async (request) => {
+    const me = currentUser(request)
+    const { id } = parse(userParams, request.params)
+    if (!getAdminUser(db, id)) throw notFound('User')
+    const previous = setAvatar(db, id, null)
+    if (previous) purgeFiles(app, [previous])
+    const updated = getUser(db, id)
+    if (updated) hub.toContacts(id, { type: 'user.updated', data: updated })
+    app.log.info({ by: me.id, userId: id }, 'photo removed by an admin')
+    const user = getAdminUser(db, id)
+    if (!user) throw notFound('User')
+    return { user: withPresence(user) }
+  })
+
   /** Removes an account for good (see DELETE below). */
   app.delete('/admin/users/:id', async (request) => {
     const me = currentUser(request)
@@ -177,6 +198,8 @@ export async function adminRoutes(app: FastifyInstance) {
     for (const hash of deleteOtherSessions(db, id)) hub.disconnectSession(hash)
     // Their images and voice messages go with their messages: the rows by cascade, the bytes here.
     const keys = fileKeysOfUploader(db, id)
+    const photo = getAvatar(db, id)?.key
+    if (photo) keys.push(photo)
     deleteUser(db, id)
     purgeFiles(app, keys)
   }

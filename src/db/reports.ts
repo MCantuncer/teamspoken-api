@@ -1,5 +1,6 @@
 import type { Db } from './database.ts'
 import { newId, toIso } from './ids.ts'
+import { avatarUrl } from './users.ts'
 
 export const REPORT_REASONS = [
   'harassment',
@@ -78,6 +79,9 @@ export type ReportedPerson = {
     id: string
     nickname: string
     color: string
+    /** Shown to site admins even while the account is on hold. */
+    avatarUrl: string | null
+    avatarSeed: number
     email: string | null
     createdAt: string
     heldAt: string | null
@@ -92,6 +96,8 @@ type Row = {
   target_id: string
   target_nickname: string
   target_color: string
+  target_avatar_key: string | null
+  target_avatar_seed: number
   target_email: string | null
   target_created_at: number
   target_held_at: number | null
@@ -108,7 +114,8 @@ export function listOpenReports(db: Db): ReportedPerson[] {
   const rows = db
     .prepare<[], Row>(
       `SELECT r.id, r.reporter_id, rep.nickname AS reporter_nickname,
-              r.target_id, t.nickname AS target_nickname, t.color AS target_color,
+              r.target_id, t.nickname AS target_nickname, t.color AS target_color, t.avatar_key AS target_avatar_key,
+              t.avatar_seed AS target_avatar_seed,
               t.email AS target_email, t.created_at AS target_created_at, t.held_at AS target_held_at,
               r.channel_id, c.name AS channel_name, r.message_id, r.message_body, r.reason, r.created_at
        FROM reports r
@@ -128,6 +135,8 @@ export function listOpenReports(db: Db): ReportedPerson[] {
           id: row.target_id,
           nickname: row.target_nickname,
           color: row.target_color,
+          avatarUrl: row.target_avatar_key ? avatarUrl(row.target_id, row.target_avatar_key) : null,
+          avatarSeed: row.target_avatar_seed,
           email: row.target_email,
           createdAt: toIso(row.target_created_at),
           heldAt: row.target_held_at === null ? null : toIso(row.target_held_at),

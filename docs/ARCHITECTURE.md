@@ -48,6 +48,7 @@ its own chat history and its own voice call.
 | `users` | id, nickname, avatar colour, created_at, `site_admin` (runs the instance: the Admin page). Channel roles are per channel |
 | `sessions` | SHA-256 hash of the session token, user id, expiry |
 | `users` login columns | `email` (as typed), `email_key` (lower-cased, unique), `email_verified_at`, `password_hash` (scrypt, `scrypt$N$r$p$salt$key`), `failed_logins`, `locked_until`; all `NULL` on accounts made before emails |
+| `users` profile columns | `avatar_key` and `avatar_mime` (the photo in file storage, `NULL` = the portrait tile), `avatar_seed` (the portrait tile's light: 0 = drawn from the id, others = a "Shuffle" reroll). A photo is hidden from everyone but site admins while the account is on hold |
 | `email_verifications` | SHA-256 hash of a "confirm your email" token, user id, the email it was sent to, expiry (24 h) |
 | `password_resets` | SHA-256 hash of a "forgot password" token, user id, expiry (30 min) |
 | `sign_in_links` | SHA-256 hash of a one-time sign-in token, user id, expiry; deleted when used |
@@ -128,7 +129,10 @@ they did not exist.
 | `PUT /api/me/email` | user | `{ email, currentPassword? }` → adds or changes the email, mails a confirmation link |
 | `POST /api/me/email/verify` | user | mails the confirmation link again |
 | `PUT /api/me/password` | user | `{ currentPassword?, newPassword }` → sets or changes the password, ends the account's other sessions |
-| `PATCH /api/me` | user | `{ nickname?, color? }` |
+| `PATCH /api/me` | user | `{ nickname?, color?, avatarSeed? }` |
+| `PUT /api/me/avatar` | user | the photo's bytes (PNG, JPEG or WebP, up to 512 KB) as the body, its type as `Content-Type` → `{ user }`; 403 `on_hold` |
+| `DELETE /api/me/avatar` | user | back to the portrait tile → `{ user }` |
+| `GET /api/users/:id/avatar` | shares a channel | the photo's bytes (address from `avatarUrl`); site admins too, also while on hold |
 | `PUT /api/me/channels/order` | user | `{ channelIds }` → reorders my dock |
 | `GET /api/channels` | user | my channels with my role, in my dock order |
 | `POST /api/channels` | user, confirmed email | `{ name, initials?, color? }` → new channel (with a Lounge room) that I own; `403 email_unconfirmed` before the email is confirmed |
@@ -168,6 +172,7 @@ they did not exist.
 | `POST /api/admin/users/:id/sign-in-link` | site admin | `{ url, expiresAt }`: one use, 15 minutes |
 | `DELETE /api/admin/users/:id` | site admin | removes the account (not your own) and its messages |
 | `GET /api/admin/reports` | site admin | `{ people: [{ user, reports }] }`: open reports grouped by the person reported, newest first; each look is logged |
+| `DELETE /api/admin/users/:id/avatar` | site admin | takes a reported photo down |
 | `POST /api/admin/users/:id/hold` | site admin | `{ onHold }` → puts the account on hold or lifts it |
 | `POST /api/admin/users/:id/dismiss-reports` | site admin | closes their open reports and lifts their hold |
 | `POST /api/admin/users/:id/ban` | site admin | removes the account like `DELETE`, and bans its email |

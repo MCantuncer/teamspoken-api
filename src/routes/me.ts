@@ -19,10 +19,17 @@ import { sendVerification } from '../email/send.ts'
 import { badRequest, conflict, emailNotAllowed, parse, unauthorized } from '../errors.ts'
 
 const patchMeBody = z
-  .object({ nickname: nicknameSchema.optional(), color: colorSchema.optional() })
-  .refine((body) => body.nickname !== undefined || body.color !== undefined, {
-    message: 'Nothing to update',
+  .object({
+    nickname: nicknameSchema.optional(),
+    color: colorSchema.optional(),
+    /** "Shuffle": another light for the portrait tile; 0 goes back to the first one. */
+    avatarSeed: z.number().int().min(0).max(2_147_483_647).optional(),
   })
+  .refine(
+    (body) =>
+      body.nickname !== undefined || body.color !== undefined || body.avatarSeed !== undefined,
+    { message: 'Nothing to update' },
+  )
 
 const passwordBody = z.object({
   /** Required once the account has a password. */
