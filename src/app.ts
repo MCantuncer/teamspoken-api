@@ -27,6 +27,7 @@ import { meRoutes } from './routes/me.ts'
 import { moderationRoutes } from './routes/moderation.ts'
 import { reportRoutes } from './routes/reports.ts'
 import { roomRoutes } from './routes/rooms.ts'
+import { shareRoutes } from './routes/share.ts'
 import { wsRoutes } from './routes/ws.ts'
 
 export type BuildAppOptions = {
@@ -122,6 +123,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       await api.register(fileRoutes)
       await api.register(livekitRoutes)
       await api.register(wsRoutes)
+      await api.register(shareRoutes)
     },
     { prefix: '/api' },
   )

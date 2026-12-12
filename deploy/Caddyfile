@@ -46,6 +46,12 @@
 		# The API: JSON and the live-events WebSocket.
 		reverse_proxy /api/* 127.0.0.1:3000
 
+		# Invite links: the same app page, but written by the API with the invite's link preview
+		# (channel name and card), because WhatsApp and the like read a page without running it.
+		reverse_proxy /invite/* 127.0.0.1:3000 {
+			rewrite /api/pages{uri}
+		}
+
 		# Everything else is the web app (its own headers and caching rules apply).
 		reverse_proxy 127.0.0.1:8080
 	}

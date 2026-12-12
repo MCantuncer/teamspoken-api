@@ -16,6 +16,11 @@ const configSchema = z.object({
     .url()
     .default('http://localhost:5173')
     .transform((value) => value.replace(/\/+$/, '')),
+  /**
+   * Where the API can fetch the web app's page (in Compose, http://web:8080). Invite links are
+   * served from here with their own link preview tags; unset, /api/pages/* answers 404.
+   */
+  WEB_URL: blankAsUnset(z.url().transform((value) => value.replace(/\/+$/, ''))),
   LIVEKIT_URL: z.url().default('ws://localhost:7880'),
   LIVEKIT_API_KEY: z.string().min(1),
   LIVEKIT_API_SECRET: z.string().min(1),
