@@ -131,7 +131,7 @@ they did not exist.
 | `PUT /api/me/channels/order` | user | `{ channelIds }` → reorders my dock |
 | `GET /api/channels` | user | my channels with my role, in my dock order |
 | `POST /api/channels` | user, confirmed email | `{ name, initials?, color? }` → new channel (with a Lounge room) that I own; `403 email_unconfirmed` before the email is confirmed |
-| `PATCH /api/channels/:id` | admin | `{ name?, initials?, color?, invitePolicy?, slowModeSeconds? }` |
+| `PATCH /api/channels/:id` | admin | `{ name?, initials?, color?, invitePolicy?, slowModeSeconds?, theme? }` |
 | `PUT /api/channels/:id/icon` | admin | the image's bytes (PNG, JPEG or WebP, up to 512 KB) as the body, its type as `Content-Type` → `{ channel: MyChannel }` |
 | `DELETE /api/channels/:id/icon` | admin | back to the colour tile → `{ channel: MyChannel }` |
 | `GET /api/channels/:id/icon` | member | the icon's bytes (address from `iconUrl`) |
@@ -200,7 +200,7 @@ These fill in details the table above leaves open.
   - `User`: `{ id, nickname, color, createdAt }` (`color` is `#rrggbb`, times
     are ISO 8601 strings).
   - `Channel`: `{ id, name, initials, customInitials, color, iconUrl,
-    invitePolicy, slowModeSeconds, createdAt }`. `iconUrl` is null without an
+    invitePolicy, slowModeSeconds, theme, createdAt }`. `iconUrl` is null without an
     icon; it changes with each upload. With slow mode on, a member below Manager
     who writes again in a room too soon gets `429 slow_mode` with `retryAfter`
     (seconds) beside `code` and `message`.

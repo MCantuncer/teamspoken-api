@@ -104,6 +104,27 @@ test('only admins change invite rules and slow mode; values are checked', async 
   assert.equal(res.json().channel.color, '#38bdf8')
 })
 
+test('an admin gives the channel a theme, and takes it away again', async (t) => {
+  const app = await setup(t)
+  const { owner, member } = await ownerAndMember(app)
+  const url = `/api/channels/${app.channelId}`
+  assert.equal(
+    (await call(app, member.session, 'PATCH', url, { theme: 'glacier' })).statusCode,
+    403,
+  )
+  assert.equal(
+    (await call(app, owner.session, 'PATCH', url, { theme: 'Not a name' })).statusCode,
+    400,
+  )
+  const set = await call(app, owner.session, 'PATCH', url, { theme: 'glacier' })
+  assert.equal(set.statusCode, 200, set.body)
+  assert.equal(set.json().channel.theme, 'glacier')
+  const listed = await call(app, member.session, 'GET', '/api/channels')
+  assert.equal(listed.json().channels[0].theme, 'glacier')
+  const cleared = await call(app, owner.session, 'PATCH', url, { theme: null })
+  assert.equal(cleared.json().channel.theme, null)
+})
+
 test('members invite only when the channel lets everyone invite', async (t) => {
   const app = await setup(t)
   const { owner, member } = await ownerAndMember(app)

@@ -21,6 +21,11 @@ export type Channel = {
   invitePolicy: InvitePolicy
   /** Seconds a member waits between messages in a room; 0 is off. Managers and up never wait. */
   slowModeSeconds: number
+  /**
+   * The theme everyone sees in this channel, by its name in the app ("glacier"), or null: each
+   * person keeps their own. The app knows the themes; the server only keeps the name.
+   */
+  theme: string | null
   createdAt: string
 }
 
@@ -47,6 +52,7 @@ type ChannelRow = {
   icon_mime: string | null
   invite_policy: InvitePolicy
   slow_mode_seconds: number
+  theme: string | null
   created_at: number
 }
 
@@ -69,6 +75,7 @@ const toChannel = (row: ChannelRow): Channel => ({
   iconUrl: row.icon_key ? iconUrl(row.id, row.icon_key) : null,
   invitePolicy: row.invite_policy,
   slowModeSeconds: row.slow_mode_seconds,
+  theme: row.theme,
   createdAt: toIso(row.created_at),
 })
 
@@ -135,6 +142,7 @@ export function createChannel(
     icon_mime: null,
     invite_policy: 'admins',
     slow_mode_seconds: 0,
+    theme: null,
     created_at: Date.now(),
   }
   db.prepare(
@@ -153,6 +161,7 @@ export function updateChannel(
     color?: string | undefined
     invitePolicy?: InvitePolicy | undefined
     slowModeSeconds?: number | undefined
+    theme?: string | null | undefined
   },
 ): Channel | undefined {
   if (patch.name !== undefined) {
@@ -172,6 +181,9 @@ export function updateChannel(
       patch.slowModeSeconds,
       id,
     )
+  }
+  if (patch.theme !== undefined) {
+    db.prepare('UPDATE channels SET theme = ? WHERE id = ?').run(patch.theme, id)
   }
   return getChannel(db, id)
 }

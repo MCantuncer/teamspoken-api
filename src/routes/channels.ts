@@ -55,6 +55,13 @@ const patchChannelBody = z
       .min(0)
       .max(6 * 60 * 60)
       .optional(),
+    // A theme's name in the app, or null for none. The app owns the list, so a new theme needs
+    // no server change; a name the app does not know is shown as none.
+    theme: z
+      .string()
+      .regex(/^[a-z]{2,24}$/)
+      .nullable()
+      .optional(),
   })
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
     message: 'Nothing to update',
