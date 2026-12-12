@@ -5,6 +5,9 @@ import { toUser, type User, type UserRow } from './users.ts'
 
 export type ChannelRole = 'owner' | 'admin' | 'manager' | 'member'
 
+/** Who may create invite links: admins and the owner, or every member. */
+export type InvitePolicy = 'admins' | 'everyone'
+
 export type Channel = {
   id: string
   name: string
@@ -13,6 +16,11 @@ export type Channel = {
   /** True when `initials` was set explicitly rather than derived from the name. */
   customInitials: boolean
   color: string
+  /** The channel's own icon (`/api/channels/:id/icon?v=…`), or null for its colour tile. */
+  iconUrl: string | null
+  invitePolicy: InvitePolicy
+  /** Seconds a member waits between messages in a room; 0 is off. Managers and up never wait. */
+  slowModeSeconds: number
   createdAt: string
 }
 
@@ -35,6 +43,10 @@ type ChannelRow = {
   name: string
   initials: string | null
   color: string
+  icon_key: string | null
+  icon_mime: string | null
+  invite_policy: InvitePolicy
+  slow_mode_seconds: number
   created_at: number
 }
 
@@ -54,8 +66,40 @@ const toChannel = (row: ChannelRow): Channel => ({
   initials: row.initials ?? deriveInitials(row.name),
   customInitials: row.initials !== null,
   color: row.color,
+  iconUrl: row.icon_key ? iconUrl(row.id, row.icon_key) : null,
+  invitePolicy: row.invite_policy,
+  slowModeSeconds: row.slow_mode_seconds,
   createdAt: toIso(row.created_at),
 })
+
+/** The icon's address; `v` (the key's last part) changes with every upload, so it may be cached. */
+export const iconUrl = (channelId: string, key: string) =>
+  `/api/channels/${encodeURIComponent(channelId)}/icon?v=${encodeURIComponent(key.split('/').pop() ?? '')}`
+
+/** Where a channel's icon is kept in file storage, with its type; undefined when it has none. */
+export function getChannelIcon(db: Db, id: string): { key: string; mime: string } | undefined {
+  const row = db
+    .prepare<[string], { icon_key: string | null; icon_mime: string | null }>(
+      'SELECT icon_key, icon_mime FROM channels WHERE id = ?',
+    )
+    .get(id)
+  return row?.icon_key && row.icon_mime ? { key: row.icon_key, mime: row.icon_mime } : undefined
+}
+
+/** Sets or clears the channel's icon; returns the key it replaced, to delete from storage. */
+export function setChannelIcon(
+  db: Db,
+  id: string,
+  icon: { key: string; mime: string } | null,
+): string | null {
+  const previous = getChannelIcon(db, id)?.key ?? null
+  db.prepare('UPDATE channels SET icon_key = ?, icon_mime = ? WHERE id = ?').run(
+    icon?.key ?? null,
+    icon?.mime ?? null,
+    id,
+  )
+  return previous
+}
 
 export function getChannel(db: Db, id: string): Channel | undefined {
   const row = db.prepare<[string], ChannelRow>('SELECT * FROM channels WHERE id = ?').get(id)
@@ -87,6 +131,10 @@ export function createChannel(
     name: input.name,
     initials: input.initials,
     color: input.color,
+    icon_key: null,
+    icon_mime: null,
+    invite_policy: 'admins',
+    slow_mode_seconds: 0,
     created_at: Date.now(),
   }
   db.prepare(
@@ -103,6 +151,8 @@ export function updateChannel(
     name?: string | undefined
     initials?: string | null | undefined
     color?: string | undefined
+    invitePolicy?: InvitePolicy | undefined
+    slowModeSeconds?: number | undefined
   },
 ): Channel | undefined {
   if (patch.name !== undefined) {
@@ -113,6 +163,15 @@ export function updateChannel(
   }
   if (patch.color !== undefined) {
     db.prepare('UPDATE channels SET color = ? WHERE id = ?').run(patch.color, id)
+  }
+  if (patch.invitePolicy !== undefined) {
+    db.prepare('UPDATE channels SET invite_policy = ? WHERE id = ?').run(patch.invitePolicy, id)
+  }
+  if (patch.slowModeSeconds !== undefined) {
+    db.prepare('UPDATE channels SET slow_mode_seconds = ? WHERE id = ?').run(
+      patch.slowModeSeconds,
+      id,
+    )
   }
   return getChannel(db, id)
 }

@@ -98,3 +98,19 @@ export function countMessagesSince(db: Db, authorId: string, since: number): num
       .get(authorId, since)?.n ?? 0
   )
 }
+
+/** When the author last wrote in the room, if at or after `since` (ms); for slow mode. */
+export function lastMessageAt(
+  db: Db,
+  authorId: string,
+  roomId: string,
+  since: number,
+): number | undefined {
+  return (
+    db
+      .prepare<[string, string, number], { at: number | null }>(
+        'SELECT max(created_at) AS at FROM messages WHERE author_id = ? AND room_id = ? AND created_at >= ?',
+      )
+      .get(authorId, roomId, since)?.at ?? undefined
+  )
+}

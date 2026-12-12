@@ -137,7 +137,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 }
 
 function describeError(error: FastifyError | AppError, status: number) {
-  if (error instanceof AppError) return { code: error.code, message: error.message }
+  if (error instanceof AppError)
+    return { ...error.details, code: error.code, message: error.message }
   if (status === 429) return { code: 'rate_limited', message: error.message || 'Too many requests' }
   if (status >= 500) return { code: 'internal_error', message: 'Something went wrong' }
   const code = FASTIFY_CODES[error.code] ?? 'bad_request'

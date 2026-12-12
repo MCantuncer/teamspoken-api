@@ -15,7 +15,7 @@ test('invite validation names the channel', async (t) => {
   assert.equal(ok.statusCode, 200)
   const body = ok.json()
   assert.equal(body.valid, true)
-  assert.deepEqual(Object.keys(body.channel).sort(), ['color', 'initials', 'name'])
+  assert.deepEqual(Object.keys(body.channel).sort(), ['color', 'iconUrl', 'id', 'initials', 'name'])
   assert.equal(body.channel.name, 'My channel')
   assert.equal(body.channel.initials, 'MC')
 

@@ -51,7 +51,7 @@ its own chat history and its own voice call.
 | `email_verifications` | SHA-256 hash of a "confirm your email" token, user id, the email it was sent to, expiry (24 h) |
 | `password_resets` | SHA-256 hash of a "forgot password" token, user id, expiry (30 min) |
 | `sign_in_links` | SHA-256 hash of a one-time sign-in token, user id, expiry; deleted when used |
-| `channels` | id, name, initials (1 to 3 letters or digits, `NULL` = derived from the name), colour, created_at |
+| `channels` | id, name, initials (1 to 3 letters or digits, `NULL` = derived from the name), colour, icon_key and icon_mime (the icon in file storage, `NULL` = none), invite_policy (`admins` or `everyone`), slow_mode_seconds (0 = off), created_at |
 | `channel_members` | channel id, user id, role (`owner`, `admin`, `manager` or `member`), position (that user's dock order), joined_at, `voice_muted` (a manager closed their mic in the channel's calls), `timed_out_until` (read and listen only until then). At most one owner per channel |
 | `invites` | code, channel id, created_by, max_uses, uses, expires_at, revoked |
 | `rooms` | id, channel id, name, position, chat_enabled, created_at |
@@ -74,9 +74,11 @@ Roles, per channel (each acts only on people ranked below them):
 | time someone out for 10 minutes, an hour or a day (read and listen only) | | yes | yes | yes |
 | delete someone's message, kick someone | | yes | yes | yes |
 | make someone a manager or an admin, or a member again | | | yes | yes |
-| rename the channel, set its initials and colour | | | yes | yes |
+| rename the channel, set its initials, colour and icon, its invite rule and slow mode | | | yes | yes |
+| write without waiting when slow mode is on | | yes | yes | yes |
 | create, rename, reorder and delete rooms; turn a room's chat off or on | | | yes | yes |
-| create, list and revoke invites | | | yes | yes |
+| create invites | when the channel lets everyone invite | same | yes | yes |
+| list and revoke invites | | | yes | yes |
 | hand ownership over, delete the channel | | | | yes |
 | leave the channel | yes | yes | yes | no (hand ownership over or delete it first) |
 
@@ -129,7 +131,11 @@ they did not exist.
 | `PUT /api/me/channels/order` | user | `{ channelIds }` → reorders my dock |
 | `GET /api/channels` | user | my channels with my role, in my dock order |
 | `POST /api/channels` | user, confirmed email | `{ name, initials?, color? }` → new channel (with a Lounge room) that I own; `403 email_unconfirmed` before the email is confirmed |
-| `PATCH /api/channels/:id` | admin | `{ name?, initials?, color? }` |
+| `PATCH /api/channels/:id` | admin | `{ name?, initials?, color?, invitePolicy?, slowModeSeconds? }` |
+| `PUT /api/channels/:id/icon` | admin | the image's bytes (PNG, JPEG or WebP, up to 512 KB) as the body, its type as `Content-Type` → `{ channel: MyChannel }` |
+| `DELETE /api/channels/:id/icon` | admin | back to the colour tile → `{ channel: MyChannel }` |
+| `GET /api/channels/:id/icon` | member | the icon's bytes (address from `iconUrl`) |
+| `GET /api/invites/:code/icon` | none | the icon, for whoever holds a usable invite |
 | `DELETE /api/channels/:id` | owner | deletes the channel and everything in it |
 | `GET /api/channels/:id/members` | member | members with their role and online state |
 | `PATCH /api/channels/:id/members/:userId` | admin | `{ role }`: `admin`, `manager` or `member` for someone ranked below you; `owner` (owner only) hands ownership over |
@@ -139,7 +145,7 @@ they did not exist.
 | `POST /api/channels/:id/members/:userId/move` | manager | `{ roomId }` → their app moves to that room's call; 409 `not_in_call` |
 | `DELETE /api/channels/:id/members/:userId` | member / manager | yourself: leave; someone ranked below you: kick |
 | `GET /api/channels/:id/invites` | admin | usable invites |
-| `POST /api/channels/:id/invites` | admin | `{ maxUses?, expiresInHours? }` → `{ code, url }` |
+| `POST /api/channels/:id/invites` | admin, or any member when `invitePolicy` is `everyone` | `{ maxUses?, expiresInHours? }` → `{ code, url }` |
 | `DELETE /api/channels/:id/invites/:code` | admin | revokes an invite |
 | `GET /api/channels/:id/rooms` | member | rooms plus who is in each voice call now |
 | `POST /api/channels/:id/rooms` | admin | `{ name, voiceEnabled? }`; `voiceEnabled: false` makes a chat-only room |
@@ -193,7 +199,11 @@ These fill in details the table above leaves open.
 - Objects:
   - `User`: `{ id, nickname, color, createdAt }` (`color` is `#rrggbb`, times
     are ISO 8601 strings).
-  - `Channel`: `{ id, name, initials, customInitials, color, createdAt }`.
+  - `Channel`: `{ id, name, initials, customInitials, color, iconUrl,
+    invitePolicy, slowModeSeconds, createdAt }`. `iconUrl` is null without an
+    icon; it changes with each upload. With slow mode on, a member below Manager
+    who writes again in a room too soon gets `429 slow_mode` with `retryAfter`
+    (seconds) beside `code` and `message`.
     `initials` is always set: 1 to 3 letters or digits, upper-cased, derived
     from the first two words of the name ("Game night" → "GN") unless set
     explicitly (`customInitials: true`). No emoji or symbols.
@@ -208,7 +218,7 @@ These fill in details the table above leaves open.
     (`createdBy` is `null` for the seeded owner invite).
 - Responses:
   - `GET /api/health` → `{ ok: true }`.
-  - `GET /api/invites/:code` → `{ valid: true, channel: { name, initials, color } }`
+  - `GET /api/invites/:code` → `{ valid: true, channel: { id, name, initials, color, iconUrl } }`
     or `{ valid: false, channel: null }` (expired, used up, revoked or unknown).
   - `POST /api/auth/sign-up` → `201 { user }`; `409 email_taken`; at most 5 per address an hour, and `SIGN_UPS_PER_DAY`
     new accounts (invites included) in any 24 hours, past which
