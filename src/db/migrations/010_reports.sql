@@ -26,6 +26,9 @@ CREATE TABLE reports (
   ),
   created_at INTEGER NOT NULL,
   resolved_at INTEGER,
+  -- 'dismissed': an admin found nothing wrong. A reporter with a dismissed child safety report
+  -- loses the power to put someone on hold with one report.
+  outcome TEXT CHECK (outcome IN ('dismissed', 'actioned')),
   resolved_by TEXT REFERENCES users (id) ON DELETE SET NULL
 ) STRICT;
 

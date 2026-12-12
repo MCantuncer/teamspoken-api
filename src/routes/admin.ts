@@ -107,7 +107,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const me = currentUser(request)
     const { id } = parse(userParams, request.params)
     if (!getAdminUser(db, id)) throw notFound('User')
-    const closed = resolveReports(db, id, me.id)
+    const closed = resolveReports(db, id, me.id, 'dismissed')
     setOnHold(app, id, false, me.id)
     announceReports(app, siteAdminIds(db))
     app.log.info({ by: me.id, userId: id, closed }, 'reports dismissed')

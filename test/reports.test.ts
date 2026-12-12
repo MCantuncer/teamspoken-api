@@ -137,6 +137,20 @@ test('one child safety report from an established account is enough for a hold',
     },
   )
   assert.equal((await post(app, bad.session, lounge, 'x')).statusCode, 403)
+
+  // The admin finds nothing: the reporter's next child safety report waits for others.
+  await call(app, admin.session, 'POST', `/api/admin/users/${bad.user.id}/dismiss-reports`)
+  assert.equal((await post(app, bad.session, lounge, 'y')).statusCode, 201)
+  await call(
+    app,
+    reporter.session,
+    'POST',
+    `/api/channels/${app.channelId}/members/${bad.user.id}/report`,
+    {
+      reason: 'child_safety',
+    },
+  )
+  assert.equal((await post(app, bad.session, lounge, 'z')).statusCode, 201)
 })
 
 test('reports from brand-new accounts do not put anyone on hold, nor do any put an admin on hold', async (t) => {

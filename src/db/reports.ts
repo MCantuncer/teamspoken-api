@@ -156,11 +156,28 @@ export function countOpenReports(db: Db): number {
   )
 }
 
-/** Closes every open report on `targetId`; returns how many were open. */
-export function resolveReports(db: Db, targetId: string, by: string): number {
+/** Closes every open report on `targetId` with an outcome; returns how many were open. */
+export function resolveReports(
+  db: Db,
+  targetId: string,
+  by: string,
+  outcome: 'dismissed' | 'actioned',
+): number {
   return db
     .prepare(
-      'UPDATE reports SET resolved_at = ?, resolved_by = ? WHERE target_id = ? AND resolved_at IS NULL',
+      'UPDATE reports SET resolved_at = ?, resolved_by = ?, outcome = ? WHERE target_id = ? AND resolved_at IS NULL',
     )
-    .run(Date.now(), by, targetId).changes
+    .run(Date.now(), by, outcome, targetId).changes
+}
+
+/** True if an admin ever dismissed a child safety report this person filed. */
+export function hasFalseChildSafetyReport(db: Db, reporterId: string): boolean {
+  return (
+    db
+      .prepare<[string], { one: number }>(
+        `SELECT 1 AS one FROM reports
+         WHERE reporter_id = ? AND reason = 'child_safety' AND outcome = 'dismissed' LIMIT 1`,
+      )
+      .get(reporterId) !== undefined
+  )
 }

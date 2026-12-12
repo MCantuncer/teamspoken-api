@@ -57,7 +57,7 @@ its own chat history and its own voice call.
 | `rooms` | id, channel id, name, position, chat_enabled, created_at |
 | `messages` | id (ULID, sortable), room id, author id, body, created_at, edited_at |
 | `files` | id, room id, uploader id, message id (`NULL` until sent), kind (`image` or `audio`), mime, size, width, height, duration_ms, storage key, created_at. The bytes live in an S3 bucket (Cloudflare R2), not in the database |
-| `reports` | reporter, person reported, channel, message id and a copy of that message's text (`NULL` for a report on a person), reason (`harassment`, `hate`, `threat`, `sexual`, `child_safety`, `spam`, `other`), created_at, resolved_at, resolved_by. One open report per reporter and person |
+| `reports` | reporter, person reported, channel, message id and a copy of that message's text (`NULL` for a report on a person), reason (`harassment`, `hate`, `threat`, `sexual`, `child_safety`, `spam`, `other`), created_at, resolved_at, outcome (`dismissed` or `actioned`), resolved_by. One open report per reporter and person |
 | `banned_emails` | lower-cased email of an account removed for abuse; it cannot sign up or be added again |
 | `upload_days` | user id, day (UTC), files and bytes uploaded that day, for the daily upload limits |
 
@@ -393,7 +393,7 @@ web traffic out.
   they see is the reported message (copied into the report, so deleting it
   does not hide it). `REPORTS_TO_HOLD` (3) different established people
   reporting an account within a day, or one child safety report from an
-  established account, put it on hold: `users.held_at` is set, and the account
+  established account with no dismissed child safety report of its own, put it on hold: `users.held_at` is set, and the account
   can read and listen but not write, send files or speak (`403 on_hold`; voice
   tokens and live calls lose publishing) until an admin dismisses the reports
   or bans it. Site admins are never put on hold automatically. Accounts younger

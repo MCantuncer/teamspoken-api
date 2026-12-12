@@ -7,6 +7,7 @@ import { getMessage } from '../db/messages.ts'
 import {
   countEstablishedReporters,
   createReport,
+  hasFalseChildSafetyReport,
   REPORT_REASONS,
   type ReportReason,
 } from '../db/reports.ts'
@@ -36,7 +37,8 @@ const LIMIT = {
  * Reports. Anyone can report a message, or a person, in a channel they share; site admins review
  * them on the Admin page. Nobody else is told who reported whom. When REPORTS_TO_HOLD different
  * established people report one account within a day, it goes on hold (reads and listens only)
- * until a site admin decides; one child safety report from an established account is enough. Site admins are never put on hold this way.
+ * until a site admin decides; one child safety report from an established account is enough, unless
+ * an admin once dismissed a child safety report of theirs. Site admins are never put on hold this way.
  */
 export async function reportRoutes(app: FastifyInstance) {
   const { db, config } = app
@@ -66,8 +68,13 @@ export async function reportRoutes(app: FastifyInstance) {
   function maybeHold(reporterId: string, targetId: string, reason: ReportReason) {
     if (config.REPORTS_TO_HOLD === 0 || heldAt(db, targetId) !== null) return
     if (isSiteAdmin(db, targetId)) return
-    // Child safety cannot wait for more reports: one from an established account is enough.
-    if (reason === 'child_safety' && !isNewAccount(app, reporterId)) {
+    // Child safety cannot wait for more reports: one from an established account is enough,
+    // unless that reporter once filed a child safety report an admin dismissed.
+    if (
+      reason === 'child_safety' &&
+      !isNewAccount(app, reporterId) &&
+      !hasFalseChildSafetyReport(db, reporterId)
+    ) {
       setOnHold(app, targetId, true, 'child safety report')
       return
     }
