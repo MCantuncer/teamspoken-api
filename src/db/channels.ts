@@ -275,6 +275,19 @@ export function contactIds(db: Db, userId: string): string[] {
     .map((row) => row.user_id)
 }
 
+/** True when the two people are members of at least one channel together. */
+export function sharesChannel(db: Db, userId: string, otherId: string): boolean {
+  return (
+    db
+      .prepare<[string, string], { one: number }>(
+        `SELECT 1 AS one FROM channel_members mine
+         JOIN channel_members other ON other.channel_id = mine.channel_id
+         WHERE mine.user_id = ? AND other.user_id = ? LIMIT 1`,
+      )
+      .get(userId, otherId) !== undefined
+  )
+}
+
 /** Adds the user at the end of their dock. */
 export function addMember(db: Db, channelId: string, userId: string, role: ChannelRole) {
   const position =
