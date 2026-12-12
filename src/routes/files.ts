@@ -3,7 +3,13 @@ import { z } from 'zod'
 import { channelAccess, currentUser, requireUser, roomAccess } from '../auth/guards.ts'
 import { SESSION_COOKIE } from '../auth/session.ts'
 import { checkCanWrite } from '../channels/moderation.ts'
-import { type ChannelRole, getChannel, getChannelIcon, setChannelIcon } from '../db/channels.ts'
+import {
+  type ChannelRole,
+  getChannel,
+  getChannelIcon,
+  setChannelIcon,
+  sharesChannel,
+} from '../db/channels.ts'
 import {
   countUpload,
   createFile,
@@ -16,21 +22,41 @@ import {
 } from '../db/files.ts'
 import { newId } from '../db/ids.ts'
 import { getRoom } from '../db/rooms.ts'
-import { AppError, parse } from '../errors.ts'
+import { getAvatar, getUser, heldAt, isSiteAdmin, setAvatar } from '../db/users.ts'
+import { AppError, parse, unauthorized } from '../errors.ts'
 import { ALLOWED, isMime, MAX_BYTES, matchesType } from '../files/sniff.ts'
 import { isNewAccount } from '../safety/holds.ts'
 
 const roomParams = z.object({ id: z.string().min(1).max(64) })
 const fileParams = z.object({ id: z.string().min(1).max(64) })
 const channelParams = z.object({ id: z.string().min(1).max(64) })
+const userParams = z.object({ id: z.string().min(1).max(64) })
 
-/** Channel icons: still images only. The app sends a 256 px square WebP, a few dozen KB. */
+/**
+ * Channel icons and profile photos: still images only. The app sends a 256 px square WebP, a few
+ * dozen KB.
+ */
 const ICON_TYPES = ['image/webp', 'image/png', 'image/jpeg'] as const
 const ICON_MAX_BYTES = 512 * 1024
 const ICON_EXT: Record<(typeof ICON_TYPES)[number], string> = {
   'image/webp': 'webp',
   'image/png': 'png',
   'image/jpeg': 'jpg',
+}
+
+/** The request's body as a still image (icon or photo), checked; throws a clear error if not. */
+function takeStillImage(request: FastifyRequest, what: 'Icons' | 'Photos') {
+  const mime = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ?? ''
+  const type = ICON_TYPES.find((allowed) => allowed === mime)
+  if (!type) throw new AppError(415, 'unsupported_media_type', 'Use a PNG, JPEG or WebP image')
+  const body = request.body
+  if (!(body instanceof Uint8Array) || body.byteLength === 0)
+    throw new AppError(400, 'empty_file', 'The file is empty')
+  if (body.byteLength > ICON_MAX_BYTES)
+    throw new AppError(413, 'payload_too_large', `${what} can be up to 512 KB`)
+  if (!matchesType(body, type))
+    throw new AppError(415, 'unsupported_media_type', 'The file is not what its type says')
+  return { bytes: body, type, ext: ICON_EXT[type] }
 }
 
 /** Sends an image's bytes with the headers that keep it an image (never a page or a script). */
@@ -215,25 +241,15 @@ export async function fileRoutes(app: FastifyInstance) {
         'admin',
       )
       if (!files) throw new AppError(503, 'files_off', 'Images are not set up on this server')
-      const mime = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ?? ''
-      const iconType = ICON_TYPES.find((type) => type === mime)
-      if (!iconType)
-        throw new AppError(415, 'unsupported_media_type', 'Use a PNG, JPEG or WebP image')
-      const body = request.body
-      if (!(body instanceof Uint8Array) || body.byteLength === 0)
-        throw new AppError(400, 'empty_file', 'The file is empty')
-      if (body.byteLength > ICON_MAX_BYTES)
-        throw new AppError(413, 'payload_too_large', 'Icons can be up to 512 KB')
-      if (!matchesType(body, iconType))
-        throw new AppError(415, 'unsupported_media_type', 'The file is not what its type says')
-      const key = `channel-icons/${channel.id}/${newId()}.${ICON_EXT[iconType]}`
+      const image = takeStillImage(request, 'Icons')
+      const key = `channel-icons/${channel.id}/${newId()}.${image.ext}`
       try {
-        await files.put(key, body, iconType)
+        await files.put(key, image.bytes, image.type)
       } catch (error) {
         request.log.error({ err: error }, 'icon upload to storage failed')
         throw new AppError(502, 'storage_failed', 'The icon could not be stored. Try again.')
       }
-      const previous = setChannelIcon(db, channel.id, { key, mime: iconType })
+      const previous = setChannelIcon(db, channel.id, { key, mime: image.type })
       if (previous) void files.delete(previous).catch(() => {})
       return announceChannel(channel.id, role)
     },
@@ -262,6 +278,76 @@ export async function fileRoutes(app: FastifyInstance) {
       return sendIcon(reply, icon.mime, bytes, 'private, max-age=31536000, immutable')
     },
   )
+
+  /**
+   * My profile photo: the image's bytes as the body, its type as Content-Type. Replaces the one
+   * before (deleted from storage). Not while my account is on hold: a photo is something others see.
+   */
+  app.put(
+    '/me/avatar',
+    {
+      bodyLimit: LARGEST,
+      config: {
+        allowNonJson: true,
+        rateLimit: { max: 10, timeWindow: '10 minutes', keyGenerator: perSession },
+      },
+    },
+    async (request) => {
+      const me = currentUser(request)
+      if (heldAt(db, me.id) !== null)
+        throw new AppError(403, 'on_hold', 'Your account is on hold while a report is reviewed')
+      if (!files) throw new AppError(503, 'files_off', 'Images are not set up on this server')
+      const image = takeStillImage(request, 'Photos')
+      const key = `avatars/${me.id}/${newId()}.${image.ext}`
+      try {
+        await files.put(key, image.bytes, image.type)
+      } catch (error) {
+        request.log.error({ err: error }, 'photo upload to storage failed')
+        throw new AppError(502, 'storage_failed', 'The photo could not be stored. Try again.')
+      }
+      const previous = setAvatar(db, me.id, { key, mime: image.type })
+      if (previous) void files.delete(previous).catch(() => {})
+      return announceUser(me.id)
+    },
+  )
+
+  /** Back to the portrait tile. */
+  app.delete('/me/avatar', async (request) => {
+    const me = currentUser(request)
+    const previous = setAvatar(db, me.id, null)
+    if (previous && files) void files.delete(previous).catch(() => {})
+    return announceUser(me.id)
+  })
+
+  /**
+   * A person's photo, for people who share a channel with them (and themselves). Hidden while their
+   * account is on hold, except to site admins reviewing it. Each upload has its own address
+   * (`?v=`), so a browser may keep it for good.
+   */
+  app.get(
+    '/users/:id/avatar',
+    { config: { rateLimit: { max: 600, timeWindow: '1 minute', keyGenerator: perSession } } },
+    async (request, reply) => {
+      const me = currentUser(request)
+      const { id } = parse(userParams, request.params)
+      const admin = isSiteAdmin(db, me.id)
+      if (id !== me.id && !admin && !sharesChannel(db, me.id, id))
+        throw new AppError(404, 'not_found', 'Photo not found')
+      const avatar = getAvatar(db, id)
+      const visible = avatar && (!avatar.held || admin)
+      const bytes = visible && files ? await files.get(avatar.key) : null
+      if (!avatar || !bytes) throw new AppError(404, 'not_found', 'Photo not found')
+      return sendIcon(reply, avatar.mime, bytes, 'private, max-age=31536000, immutable')
+    },
+  )
+
+  /** Tells everyone who shares a channel with them; answers with the person as they now are. */
+  const announceUser = (userId: string) => {
+    const user = getUser(db, userId)
+    if (!user) throw unauthorized()
+    app.hub.toContacts(user.id, { type: 'user.updated', data: user })
+    return { user }
+  }
 
   /** Tells the channel its icon changed; answers with the channel as the caller sees it. */
   const announceChannel = (channelId: string, role: ChannelRole) => {

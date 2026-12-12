@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { syncVoiceRights } from '../channels/moderation.ts'
 import { channelIdsOf } from '../db/channels.ts'
 import { countOpenReports } from '../db/reports.ts'
-import { createdAtOf, setHeld } from '../db/users.ts'
+import { createdAtOf, getUser, setHeld } from '../db/users.ts'
 
 const HOUR_MS = 60 * 60 * 1000
 
@@ -19,6 +19,9 @@ export function isNewAccount(app: FastifyInstance, userId: string): boolean {
 export function setOnHold(app: FastifyInstance, userId: string, onHold: boolean, by: string) {
   if (!setHeld(app.db, userId, onHold)) return false
   app.hub.toUsers([userId], { type: 'account.updated', data: { onHold } })
+  // A photo is hidden while the account is on hold, and comes back when the hold is lifted.
+  const user = getUser(app.db, userId)
+  if (user) app.hub.toContacts(userId, { type: 'user.updated', data: user })
   for (const channelId of channelIdsOf(app.db, userId)) syncVoiceRights(app, channelId, userId)
   app.log.info({ userId, onHold, by }, onHold ? 'account put on hold' : 'account hold lifted')
   return true
