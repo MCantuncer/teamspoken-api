@@ -57,6 +57,8 @@ its own chat history and its own voice call.
 | `rooms` | id, channel id, name, position, chat_enabled, created_at |
 | `messages` | id (ULID, sortable), room id, author id, body, created_at, edited_at |
 | `files` | id, room id, uploader id, message id (`NULL` until sent), kind (`image` or `audio`), mime, size, width, height, duration_ms, storage key, created_at. The bytes live in an S3 bucket (Cloudflare R2), not in the database |
+| `reports` | reporter, person reported, channel, message id and a copy of that message's text (`NULL` for a report on a person), reason (`harassment`, `hate`, `threat`, `sexual`, `child_safety`, `spam`, `other`), created_at, resolved_at, resolved_by. One open report per reporter and person |
+| `banned_emails` | lower-cased email of an account removed for abuse; it cannot sign up or be added again |
 | `upload_days` | user id, day (UTC), files and bytes uploaded that day, for the daily upload limits |
 
 Deleting a channel deletes its memberships, rooms, messages, files and invites.
@@ -155,6 +157,12 @@ they did not exist.
 | `PATCH /api/admin/users/:id` | site admin | `{ siteAdmin }`; 409 `last_admin` |
 | `POST /api/admin/users/:id/sign-in-link` | site admin | `{ url, expiresAt }`: one use, 15 minutes |
 | `DELETE /api/admin/users/:id` | site admin | removes the account (not your own) and its messages |
+| `GET /api/admin/reports` | site admin | `{ people: [{ user, reports }] }`: open reports grouped by the person reported, newest first; each look is logged |
+| `POST /api/admin/users/:id/hold` | site admin | `{ onHold }` → puts the account on hold or lifts it |
+| `POST /api/admin/users/:id/dismiss-reports` | site admin | closes their open reports and lifts their hold |
+| `POST /api/admin/users/:id/ban` | site admin | removes the account like `DELETE`, and bans its email |
+| `POST /api/messages/:id/report` | member | `{ reason }` → reports the message's author (not yourself); 10 reports per 10 minutes |
+| `POST /api/channels/:id/members/:userId/report` | member | `{ reason }` → reports a member of a channel you are both in |
 | `POST /api/livekit/webhook` | LiveKit signature | participant joined/left → updates voice presence |
 | `GET /api/ws` (WebSocket) | user cookie | server → client events below |
 
@@ -379,6 +387,20 @@ web traffic out.
   limit and be revoked.
 - Channel data (rooms, messages, members, voice tokens, events) is only served
   to that channel's members; others get 404.
+- Safety without ID checks. There is no public channel list and no direct
+  messages, so strangers cannot find or isolate anyone. Anyone can report a
+  message or a person; only site admins see reports, and the only message text
+  they see is the reported message (copied into the report, so deleting it
+  does not hide it). `REPORTS_TO_HOLD` (3) different established people
+  reporting an account within a day, or one child safety report from an
+  established account, put it on hold: `users.held_at` is set, and the account
+  can read and listen but not write, send files or speak (`403 on_hold`; voice
+  tokens and live calls lose publishing) until an admin dismisses the reports
+  or bans it. Site admins are never put on hold automatically. Accounts younger
+  than `NEW_ACCOUNT_HOURS` (24) send at most 10 messages a minute
+  (`429 new_account_slow_down`) and 5 files a day (`429 new_account_daily_limit`),
+  and their reports do not count toward a hold. A ban removes the account and
+  keeps its email out (`403 email_not_allowed`).
 - Session tokens are 256-bit random values; only SHA-256 hashes are stored.
 - Cookies are httpOnly, Secure and SameSite=Lax; state-changing requests
   require `Content-Type: application/json`, which blocks simple-form CSRF.

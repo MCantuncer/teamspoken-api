@@ -16,6 +16,7 @@ import {
 import { getRoom } from '../db/rooms.ts'
 import { AppError, parse } from '../errors.ts'
 import { ALLOWED, isMime, MAX_BYTES, matchesType } from '../files/sniff.ts'
+import { isNewAccount } from '../safety/holds.ts'
 
 const roomParams = z.object({ id: z.string().min(1).max(64) })
 const fileParams = z.object({ id: z.string().min(1).max(64) })
@@ -32,6 +33,8 @@ const uploadQuery = z.object({
 })
 const LARGEST = Math.max(...Object.values(MAX_BYTES))
 const MB = 1024 * 1024
+/** Files a day that an account younger than NEW_ACCOUNT_HOURS may send. */
+export const NEW_ACCOUNT_DAILY_UPLOADS = 5
 
 /**
  * Rate limits count per session, not per address: friends behind one home router do not share a
@@ -101,6 +104,13 @@ export async function fileRoutes(app: FastifyInstance) {
         day.bytes + body.byteLength > config.FILES_DAILY_MB * MB
       ) {
         throw new AppError(429, 'daily_limit', 'You have sent all the files you can today')
+      }
+      if (isNewAccount(app, user.id) && day.files >= NEW_ACCOUNT_DAILY_UPLOADS) {
+        throw new AppError(
+          429,
+          'new_account_daily_limit',
+          `New accounts can send ${NEW_ACCOUNT_DAILY_UPLOADS} files a day`,
+        )
       }
       if (userFileBytes(db, user.id) + body.byteLength > config.FILES_USER_MAX_MB * MB) {
         throw new AppError(507, 'user_storage_full', 'You have no room left for more files')

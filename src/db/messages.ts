@@ -87,3 +87,14 @@ export function getMessage(db: Db, id: string): Message | undefined {
 export function deleteMessage(db: Db, id: string): boolean {
   return db.prepare('DELETE FROM messages WHERE id = ?').run(id).changes === 1
 }
+
+/** Messages the author sent since `since` (ms), for the new-account limit. */
+export function countMessagesSince(db: Db, authorId: string, since: number): number {
+  return (
+    db
+      .prepare<[string, number], { n: number }>(
+        'SELECT count(*) AS n FROM messages WHERE author_id = ? AND created_at >= ?',
+      )
+      .get(authorId, since)?.n ?? 0
+  )
+}

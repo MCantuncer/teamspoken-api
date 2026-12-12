@@ -33,7 +33,12 @@ export type ServerEvent =
   /** To the sharer only: a manager stopped their screen share; their app ends it. */
   | { type: 'share.stopped'; data: { channelId: string; roomId: string; by: string } }
   | { type: 'user.updated'; data: User }
-  /** To the account's own sockets: a site admin made them one, or took it away. */
-  | { type: 'account.updated'; data: { siteAdmin: boolean } }
+  /**
+   * To the account's own sockets: a site admin made them one or took it away, or the account was
+   * put on hold or let go.
+   */
+  | { type: 'account.updated'; data: { siteAdmin: boolean } | { onHold: boolean } }
+  /** To site admins: the number of people with open reports changed. */
+  | { type: 'reports.updated'; data: { open: number } }
   | { type: 'presence.online'; data: { userId: string } }
   | { type: 'presence.offline'; data: { userId: string } }

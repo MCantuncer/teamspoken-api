@@ -22,6 +22,8 @@ export const testConfig: Config = {
   FILES_DAILY_UPLOADS: 100,
   FILES_DAILY_MB: 100,
   SIGN_UPS_PER_DAY: 50,
+  NEW_ACCOUNT_HOURS: 24,
+  REPORTS_TO_HOLD: 3,
   LOG_LEVEL: 'silent',
 }
 

@@ -18,6 +18,8 @@ export const unauthorized = () => new AppError(401, 'unauthorized', 'You need to
 export const forbidden = (message = 'You are not allowed to do this') =>
   new AppError(403, 'forbidden', message)
 export const notFound = (what: string) => new AppError(404, 'not_found', `${what} not found`)
+export const emailNotAllowed = () =>
+  new AppError(403, 'email_not_allowed', 'This email cannot be used on Speik')
 export const conflict = (code: string, message: string) => new AppError(409, code, message)
 
 /** Validates input against a zod schema, throwing a 400 validation_error on failure. */

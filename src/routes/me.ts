@@ -9,13 +9,14 @@ import {
   emailKey,
   getAccount,
   getPasswordHash,
+  isEmailBanned,
   isEmailTaken,
   setEmail,
   setPasswordHash,
   updateUser,
 } from '../db/users.ts'
 import { sendVerification } from '../email/send.ts'
-import { badRequest, conflict, parse, unauthorized } from '../errors.ts'
+import { badRequest, conflict, emailNotAllowed, parse, unauthorized } from '../errors.ts'
 
 const patchMeBody = z
   .object({ nickname: nicknameSchema.optional(), color: colorSchema.optional() })
@@ -71,6 +72,7 @@ export async function meRoutes(app: FastifyInstance) {
     await checkPassword(me.id, currentPassword)
     const before = getAccount(db, me.id)
     if (before.email && emailKey(before.email) === emailKey(email)) return { account: before }
+    if (isEmailBanned(db, email)) throw emailNotAllowed()
     if (isEmailTaken(db, email, me.id)) {
       throw conflict('email_taken', 'That email already has an account')
     }

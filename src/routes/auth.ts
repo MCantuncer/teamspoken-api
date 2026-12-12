@@ -25,6 +25,7 @@ import {
   findLogin,
   getAccount,
   getUser,
+  isEmailBanned,
   isEmailTaken,
   markEmailVerified,
   recordFailedLogin,
@@ -32,7 +33,7 @@ import {
   setPasswordHash,
 } from '../db/users.ts'
 import { sendPasswordReset, sendVerification } from '../email/send.ts'
-import { AppError, badRequest, conflict, parse } from '../errors.ts'
+import { AppError, badRequest, conflict, emailNotAllowed, parse } from '../errors.ts'
 
 const joinBody = z.object({
   code: z.string().min(1).max(128),
@@ -67,6 +68,11 @@ const DAY_MS = 24 * 60 * 60 * 1000
 export async function authRoutes(app: FastifyInstance) {
   const { db, config } = app
 
+  /** An account removed for abuse cannot come back with the same email. */
+  const checkEmailAllowed = (email: string) => {
+    if (isEmailBanned(db, email)) throw emailNotAllowed()
+  }
+
   /** Sign-up: an invite creates the account and makes it a member of the invite's channel. */
   app.post('/auth/join', LIMIT, async (request, reply) => {
     const { code, nickname, email, password } = parse(joinBody, request.body)
@@ -80,6 +86,7 @@ export async function authRoutes(app: FastifyInstance) {
       if (!channel) {
         throw badRequest('invalid_invite', 'This invite is invalid, expired or used up')
       }
+      checkEmailAllowed(email)
       if (isEmailTaken(db, email)) {
         throw conflict('email_taken', 'That email already has an account')
       }
@@ -122,6 +129,7 @@ export async function authRoutes(app: FastifyInstance) {
           'Speik has taken all the new accounts it can today. Try again tomorrow, or ask a friend for an invite link.',
         )
       }
+      checkEmailAllowed(email)
       if (isEmailTaken(db, email)) {
         throw conflict('email_taken', 'That email already has an account')
       }
