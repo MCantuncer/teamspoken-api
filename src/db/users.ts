@@ -152,14 +152,17 @@ export function getAccount(db: Db, userId: string) {
         email_verified_at: number | null
         password_hash: string | null
         site_admin: number
+        held_at: number | null
       }
-    >('SELECT email, email_verified_at, password_hash, site_admin FROM users WHERE id = ?')
+    >('SELECT email, email_verified_at, password_hash, site_admin, held_at FROM users WHERE id = ?')
     .get(userId)
   return {
     email: row?.email ?? null,
     emailVerified: row?.email_verified_at != null,
     hasPassword: Boolean(row?.password_hash),
     siteAdmin: row?.site_admin === 1,
+    /** On hold while a site admin reviews reports: reads and listens only. */
+    onHold: row?.held_at != null,
   }
 }
 
@@ -244,6 +247,7 @@ export type AdminUser = User & {
   email: string | null
   emailVerified: boolean
   siteAdmin: boolean
+  onHold: boolean
   channels: number
 }
 
@@ -251,6 +255,7 @@ type AdminUserRow = UserRow & {
   email: string | null
   email_verified_at: number | null
   site_admin: number
+  held_at: number | null
   channels: number
 }
 
@@ -259,6 +264,7 @@ const toAdminUser = (row: AdminUserRow): AdminUser => ({
   email: row.email,
   emailVerified: row.email_verified_at !== null,
   siteAdmin: row.site_admin === 1,
+  onHold: row.held_at !== null,
   channels: row.channels,
 })
 
@@ -282,4 +288,53 @@ export function getAdminUser(db: Db, userId: string): AdminUser | undefined {
 /** Deletes the account; its sessions, links, memberships and messages go with it (cascade). */
 export function deleteUser(db: Db, userId: string): boolean {
   return db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes === 1
+}
+
+/** When the account was put on hold (ms), or null. On hold: it reads and listens, nothing more. */
+export function heldAt(db: Db, userId: string): number | null {
+  return (
+    db
+      .prepare<[string], { held_at: number | null }>('SELECT held_at FROM users WHERE id = ?')
+      .get(userId)?.held_at ?? null
+  )
+}
+
+/** Puts the account on hold, or lifts it. Returns true when that changed anything. */
+export function setHeld(db: Db, userId: string, held: boolean): boolean {
+  const sql = held
+    ? 'UPDATE users SET held_at = ? WHERE id = ? AND held_at IS NULL'
+    : 'UPDATE users SET held_at = NULL WHERE id = ? AND held_at IS NOT NULL'
+  const result = held ? db.prepare(sql).run(Date.now(), userId) : db.prepare(sql).run(userId)
+  return result.changes === 1
+}
+
+/** When the account was made (ms). */
+export function createdAtOf(db: Db, userId: string): number | null {
+  return (
+    db
+      .prepare<[string], { created_at: number }>('SELECT created_at FROM users WHERE id = ?')
+      .get(userId)?.created_at ?? null
+  )
+}
+
+/** The email of an account removed for abuse cannot sign up or be added again. */
+export function banEmail(db: Db, email: string, by: string) {
+  db.prepare(
+    'INSERT INTO banned_emails (email_key, banned_at, banned_by) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
+  ).run(emailKey(email), Date.now(), by)
+}
+
+export function isEmailBanned(db: Db, email: string): boolean {
+  return (
+    db
+      .prepare<[string], { one: number }>('SELECT 1 AS one FROM banned_emails WHERE email_key = ?')
+      .get(emailKey(email)) !== undefined
+  )
+}
+
+export function siteAdminIds(db: Db): string[] {
+  return db
+    .prepare<[], { id: string }>('SELECT id FROM users WHERE site_admin = 1')
+    .all()
+    .map((row) => row.id)
 }

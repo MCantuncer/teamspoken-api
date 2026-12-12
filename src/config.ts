@@ -45,6 +45,16 @@ const configSchema = z.object({
    * Each one sends a confirmation email (Resend's free plan: 100 a day). 0 closes open sign-up.
    */
   SIGN_UPS_PER_DAY: z.coerce.number().int().min(0).default(50),
+  /**
+   * Accounts younger than this many hours have tighter limits: fewer messages a minute, fewer files
+   * a day, and their reports do not count toward putting someone on hold.
+   */
+  NEW_ACCOUNT_HOURS: z.coerce.number().int().min(0).default(24),
+  /**
+   * Different established people reporting one account within a day put it on hold (reads and
+   * listens only) until a site admin reviews it. 0 turns the automatic hold off.
+   */
+  REPORTS_TO_HOLD: z.coerce.number().int().min(0).default(3),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 })
 

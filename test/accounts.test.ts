@@ -95,6 +95,7 @@ test('email and password log in from a new device; the nickname plays no part', 
       emailVerified: false,
       hasPassword: true,
       siteAdmin: true,
+      onHold: false,
     },
   })
 })
@@ -191,6 +192,7 @@ test('a confirmation link for an address the account has left confirms nothing',
     emailVerified: false,
     hasPassword: true,
     siteAdmin: true,
+    onHold: false,
   })
   assert.deepEqual((await post(app, '/api/auth/verify-email', { token: old })).json(), INVALID_LINK)
   const fresh = lastLink(app)
@@ -292,6 +294,7 @@ test('an account made before emails adds an email and a password without a curre
     emailVerified: false,
     hasPassword: false,
     siteAdmin: true,
+    onHold: false,
   })
   const noEmail = await call(app, alice.session, 'POST', '/api/me/email/verify')
   assert.equal(noEmail.json().error.code, 'no_email')

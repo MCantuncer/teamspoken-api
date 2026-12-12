@@ -11,21 +11,26 @@ import {
   successorOf,
 } from '../db/channels.ts'
 import { fileKeysOfUploader } from '../db/files.ts'
+import { listOpenReports, resolveReports } from '../db/reports.ts'
 import { listRooms } from '../db/rooms.ts'
 import { deleteOtherSessions } from '../db/sessions.ts'
 import { createSignInLink, SIGN_IN_LINK_TTL_MS, signInUrl } from '../db/signInLinks.ts'
 import {
+  banEmail,
   countSiteAdmins,
   deleteUser,
   getAdminUser,
   listAdminUsers,
   setSiteAdmin,
+  siteAdminIds,
 } from '../db/users.ts'
 import { badRequest, conflict, notFound, parse } from '../errors.ts'
 import { fileKeysOf, purgeFiles } from '../files/purge.ts'
+import { announceReports, setOnHold } from '../safety/holds.ts'
 
 const userParams = z.object({ id: z.string().min(1).max(64) })
 const patchUserBody = z.object({ siteAdmin: z.boolean() })
+const holdBody = z.object({ onHold: z.boolean() })
 
 /**
  * The Admin page: site admins see every account and run the instance. Anyone else gets 404 here,
@@ -74,19 +79,74 @@ export async function adminRoutes(app: FastifyInstance) {
   })
 
   /**
-   * Removes an account for good: its messages, images and voice messages go with it. Each channel it owned passes to its
-   * highest-ranked, longest-standing member; a channel with nobody else in it is deleted.
+   * Open reports, grouped by the person reported. Only here does anyone see a reported message's
+   * text, and each look is logged.
    */
+  app.get('/admin/reports', async (request) => {
+    const me = currentUser(request)
+    const people = listOpenReports(db)
+    app.log.info({ by: me.id, people: people.length }, 'reports viewed')
+    return { people }
+  })
+
+  /** Puts an account on hold (reads and listens only), or lifts the hold. */
+  app.post('/admin/users/:id/hold', async (request) => {
+    const me = currentUser(request)
+    const { id } = parse(userParams, request.params)
+    const { onHold } = parse(holdBody, request.body)
+    if (id === me.id) throw badRequest('invalid_target', 'You cannot put yourself on hold')
+    if (!getAdminUser(db, id)) throw notFound('User')
+    setOnHold(app, id, onHold, me.id)
+    const user = getAdminUser(db, id)
+    if (!user) throw notFound('User')
+    return { user: withPresence(user) }
+  })
+
+  /** Closes the reports on someone without action, and lifts their hold. */
+  app.post('/admin/users/:id/dismiss-reports', async (request) => {
+    const me = currentUser(request)
+    const { id } = parse(userParams, request.params)
+    if (!getAdminUser(db, id)) throw notFound('User')
+    const closed = resolveReports(db, id, me.id, 'dismissed')
+    setOnHold(app, id, false, me.id)
+    announceReports(app, siteAdminIds(db))
+    app.log.info({ by: me.id, userId: id, closed }, 'reports dismissed')
+    return { ok: true }
+  })
+
+  /** Removes an account for good (see DELETE below). */
   app.delete('/admin/users/:id', async (request) => {
     const me = currentUser(request)
     const { id } = parse(userParams, request.params)
-    if (id === me.id) throw badRequest('invalid_target', 'You cannot remove your own account here')
+    removeAccount(me.id, id)
+    app.log.info({ by: me.id, userId: id }, 'account removed by an admin')
+    return { ok: true }
+  })
+
+  /** Removes an account for abuse: as DELETE, and its email can never sign up again. */
+  app.post('/admin/users/:id/ban', async (request) => {
+    const me = currentUser(request)
+    const { id } = parse(userParams, request.params)
+    const email = getAdminUser(db, id)?.email ?? null
+    // Removal checks come first (not yourself, not the last admin); the email is banned after.
+    removeAccount(me.id, id)
+    if (email) banEmail(db, email, me.id)
+    announceReports(app, siteAdminIds(db))
+    app.log.info({ by: me.id, userId: id }, 'account banned by an admin')
+    return { ok: true }
+  })
+
+  /**
+   * Removes an account for good: its messages, images and voice messages go with it. Each channel it owned passes to its
+   * highest-ranked, longest-standing member; a channel with nobody else in it is deleted.
+   */
+  function removeAccount(myId: string, id: string) {
+    if (id === myId) throw badRequest('invalid_target', 'You cannot remove your own account here')
     const target = getAdminUser(db, id)
     if (!target) throw notFound('User')
     if (target.siteAdmin && countSiteAdmins(db) === 1) {
       throw conflict('last_admin', 'There must be at least one admin')
     }
-
     const { handedOver, deleted } = db.transaction(() => {
       const handedOver: { channelId: string; userId: string }[] = []
       const deleted: { channelId: string; roomIds: string[]; keys: string[] }[] = []
@@ -119,7 +179,5 @@ export async function adminRoutes(app: FastifyInstance) {
     const keys = fileKeysOfUploader(db, id)
     deleteUser(db, id)
     purgeFiles(app, keys)
-    app.log.info({ by: me.id, userId: id }, 'account removed by an admin')
-    return { ok: true }
-  })
+  }
 }

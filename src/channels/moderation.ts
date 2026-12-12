@@ -4,13 +4,20 @@ import { type ChannelMember, type ChannelRole, getMember } from '../db/channels.
 import type { Db } from '../db/database.ts'
 import type { Room } from '../db/rooms.ts'
 import { listRooms } from '../db/rooms.ts'
+import { heldAt } from '../db/users.ts'
 import { AppError } from '../errors.ts'
 import { applyVoiceRights } from '../livekit/service.ts'
 import type { VoiceRights } from '../livekit/tokens.ts'
 import { withPresence } from './membership.ts'
 
-/** Writing in a room (a message, a file, "typing"): managers and up when its chat is off; nobody timed out. */
+/**
+ * Writing in a room (a message, a file, "typing"): managers and up when its chat is off; nobody
+ * timed out, nobody whose account is on hold.
+ */
 export function checkCanWrite(db: Db, room: Room, role: ChannelRole, userId: string) {
+  if (heldAt(db, userId) !== null) {
+    throw new AppError(403, 'on_hold', 'Your account is on hold while a report is reviewed')
+  }
   if (!room.chatEnabled && !atLeast(role, 'manager')) {
     throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
   }
@@ -19,11 +26,12 @@ export function checkCanWrite(db: Db, room: Room, role: ChannelRole, userId: str
   }
 }
 
-/** What a member may send in the channel's calls, from their mute and time-out. */
+/** What a member may send in the channel's calls, from their mute, time-out and account hold. */
 export const voiceRightsOf = (
   member: Pick<ChannelMember, 'voiceMuted' | 'timedOutUntil'>,
+  onHold = false,
 ): VoiceRights => ({
-  speak: member.timedOutUntil === null,
+  speak: member.timedOutUntil === null && !onHold,
   mic: !member.voiceMuted,
 })
 
@@ -46,7 +54,8 @@ export function syncVoiceRights(app: FastifyInstance, channelId: string, userId:
   const member = getMember(app.db, channelId, userId)
   const room = member && voiceRoomOf(app, channelId, userId)
   if (!member || !room) return
-  applyVoiceRights(app.config, room.id, userId, voiceRightsOf(member)).catch((error: unknown) =>
+  const rights = voiceRightsOf(member, heldAt(app.db, userId) !== null)
+  applyVoiceRights(app.config, room.id, userId, rights).catch((error: unknown) =>
     app.log.warn({ err: error, userId, roomId: room.id }, 'could not apply voice rights'),
   )
 }

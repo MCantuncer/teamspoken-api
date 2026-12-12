@@ -13,12 +13,23 @@ import { checkCanWrite as checkWrite, voiceRightsOf } from '../channels/moderati
 import type { ChannelRole } from '../db/channels.ts'
 import { getMember, getRole } from '../db/channels.ts'
 import { attachFile, fileKeysOfMessage, getFile, toFileInfo } from '../db/files.ts'
-import { createMessage, deleteMessage, getMessage, listMessages } from '../db/messages.ts'
+import {
+  countMessagesSince,
+  createMessage,
+  deleteMessage,
+  getMessage,
+  listMessages,
+} from '../db/messages.ts'
 import { createRoom, deleteRoom, listRooms, moveRoom, type Room, updateRoom } from '../db/rooms.ts'
+import { heldAt } from '../db/users.ts'
 import { AppError, forbidden, notFound, parse } from '../errors.ts'
 import { fileKeysOf, purgeFiles } from '../files/purge.ts'
 import { createVoiceToken } from '../livekit/tokens.ts'
 import type { RoomWithVoice } from '../realtime/events.ts'
+import { isNewAccount } from '../safety/holds.ts'
+
+/** Messages a minute that an account younger than NEW_ACCOUNT_HOURS may send. */
+export const NEW_ACCOUNT_MESSAGES_PER_MINUTE = 10
 
 const idParams = z.object({ id: z.string().min(1).max(64) })
 const roomName = z.string().trim().min(1).max(50)
@@ -127,6 +138,16 @@ export async function roomRoutes(app: FastifyInstance) {
       const { room, role } = roomAccess(request, roomId(request.params))
       checkCanWrite(room, role, user.id)
       const { body, fileId } = parse(messageBody, request.body)
+      if (
+        isNewAccount(app, user.id) &&
+        countMessagesSince(db, user.id, Date.now() - 60_000) >= NEW_ACCOUNT_MESSAGES_PER_MINUTE
+      ) {
+        throw new AppError(
+          429,
+          'new_account_slow_down',
+          `New accounts can send ${NEW_ACCOUNT_MESSAGES_PER_MINUTE} messages a minute. Try again in a moment.`,
+        )
+      }
       const message = db.transaction(() => {
         const created = createMessage(db, { roomId: room.id, authorId: user.id, body: body.trim() })
         if (!fileId) return created
@@ -168,7 +189,7 @@ export async function roomRoutes(app: FastifyInstance) {
     }
     const member = getMember(db, room.channelId, user.id)
     if (!member) throw notFound('Room')
-    const rights = voiceRightsOf(member)
+    const rights = voiceRightsOf(member, heldAt(db, user.id) !== null)
     return { token: await createVoiceToken(config, user, room.id, rights), url: config.LIVEKIT_URL }
   })
 
