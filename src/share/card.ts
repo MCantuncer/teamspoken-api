@@ -124,7 +124,7 @@ const TILE_Y = 120
 /** The channel's tile: its icon, or its Aurora light with its initials set as glass over it. */
 function tile(channel: InviteCardChannel, hue: number): string {
   const x = (CARD_WIDTH - TILE) / 2
-  const r = TILE * 0.3
+  const r = TILE * 0.22
   const picture = channel.icon
     ? dataUri(channel.icon.mime, channel.icon.bytes)
     : dataUri('image/svg+xml', auroraSvg(channel.id, hue))
