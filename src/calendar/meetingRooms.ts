@@ -7,6 +7,7 @@ import { AppError } from '../errors.ts'
 import { fileKeysOf } from '../files/purge.ts'
 import type { RoomWithVoice } from '../realtime/events.ts'
 import { getMeeting, type Meeting } from './meetings.ts'
+import { topUpSeries } from './series.ts'
 
 /** A meeting's room appears in the channel this long before the meeting starts. */
 export const SHOW_BEFORE_MS = 30 * 60_000
@@ -168,6 +169,10 @@ export function closeMeetingRoom(app: FastifyInstance, roomId: string, now = Dat
 export function startMeetingRooms(app: FastifyInstance): () => void {
   const run = () => {
     try {
+      // Repeating meetings are made about three months ahead; the days passing make the next.
+      for (const meeting of topUpSeries(app.db)) {
+        app.hub.toChannel(meeting.channelId, { type: 'meeting.created', data: meeting })
+      }
       syncMeetingRooms(app)
     } catch (error) {
       app.log.error({ err: error }, 'meeting rooms could not be synced')

@@ -1,5 +1,6 @@
 import type { Db } from '../db/database.ts'
 import { newId, toIso } from '../db/ids.ts'
+import type { Every } from './repeat.ts'
 
 export type Answer = 'going' | 'maybe' | 'declined'
 
@@ -23,6 +24,8 @@ export type Meeting = {
   /** The first join of its call, and when its room closed: how long it really ran. */
   startedAt: string | null
   endedAt: string | null
+  /** The series it repeats in: how often, and up to when (null: no end). */
+  repeat: { seriesId: string; every: Every; until: string | null } | null
   createdAt: string
   updatedAt: string
 }
@@ -35,6 +38,7 @@ type MeetingRow = {
   starts_at: number
   ends_at: number
   ended_at: number | null
+  series_id: string | null
   created_at: number
   updated_at: number
 }
@@ -51,9 +55,17 @@ type Guests = {
   room: Meeting['room']
   came: string[]
   startedAt: number | null
+  repeat: Meeting['repeat']
 }
 
-const noGuests = (): Guests => ({ invited: [], answers: {}, room: null, came: [], startedAt: null })
+const noGuests = (): Guests => ({
+  invited: [],
+  answers: {},
+  room: null,
+  came: [],
+  startedAt: null,
+  repeat: null,
+})
 
 function invitedOf(db: Db, meetingIds: string[]): Map<string, Guests> {
   const out = new Map<string, Guests>(meetingIds.map((id) => [id, noGuests()]))
@@ -66,6 +78,23 @@ function invitedOf(db: Db, meetingIds: string[]): Map<string, Guests> {
     .all(...meetingIds)) {
     const guests = out.get(row.meeting_id)
     if (guests) guests.room = { id: row.id, closed: row.closed_at !== null }
+  }
+  for (const row of db
+    .prepare<
+      string[],
+      { meeting_id: string; series_id: string; every: Every; until_at: number | null }
+    >(
+      `SELECT m.id AS meeting_id, s.id AS series_id, s.every, s.until_at FROM meetings m
+       JOIN meeting_series s ON s.id = m.series_id WHERE m.id IN (${marks})`,
+    )
+    .all(...meetingIds)) {
+    const guests = out.get(row.meeting_id)
+    if (guests)
+      guests.repeat = {
+        seriesId: row.series_id,
+        every: row.every,
+        until: row.until_at === null ? null : toIso(row.until_at),
+      }
   }
   for (const row of db
     .prepare<string[], { meeting_id: string; user_id: string; joined_at: number }>(
@@ -98,7 +127,7 @@ function invitedOf(db: Db, meetingIds: string[]): Map<string, Guests> {
 
 const toMeeting = (
   row: MeetingRow,
-  { invited, answers, room, came, startedAt }: Guests,
+  { invited, answers, room, came, startedAt, repeat }: Guests,
 ): Meeting => ({
   id: row.id,
   channelId: row.channel_id,
@@ -112,6 +141,7 @@ const toMeeting = (
   came,
   startedAt: startedAt === null ? null : toIso(startedAt),
   endedAt: row.ended_at === null ? null : toIso(row.ended_at),
+  repeat,
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 })
@@ -165,15 +195,26 @@ export function createMeeting(
     startsAt: number
     endsAt: number
     invited: string[]
+    seriesId?: string | null
   },
 ): Meeting {
   const now = Date.now()
   const id = newId()
   db.transaction(() => {
     db.prepare(
-      `INSERT INTO meetings (id, channel_id, owner_id, title, starts_at, ends_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, input.channelId, input.ownerId, input.title, input.startsAt, input.endsAt, now, now)
+      `INSERT INTO meetings (id, channel_id, owner_id, title, starts_at, ends_at, series_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      input.channelId,
+      input.ownerId,
+      input.title,
+      input.startsAt,
+      input.endsAt,
+      input.seriesId ?? null,
+      now,
+      now,
+    )
     setInvites(
       db,
       id,
