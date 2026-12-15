@@ -1,3 +1,4 @@
+import type { Meeting } from '../calendar/meetings.ts'
 import type { Channel, ChannelMember, MyChannel } from '../db/channels.ts'
 import type { Message } from '../db/messages.ts'
 import type { Room } from '../db/rooms.ts'
@@ -21,6 +22,10 @@ export type ServerEvent =
       type: 'member.left'
       data: { channelId: string; userId: string; kicked: boolean; banned: boolean }
     }
+  /** Calendar, to the channel's members: a meeting was made, changed or cancelled. */
+  | { type: 'meeting.created'; data: Meeting }
+  | { type: 'meeting.updated'; data: Meeting }
+  | { type: 'meeting.deleted'; data: { id: string; channelId: string } }
   | { type: 'room.created'; data: RoomWithVoice }
   | { type: 'room.updated'; data: RoomWithVoice }
   | { type: 'room.deleted'; data: { id: string; channelId: string } }
