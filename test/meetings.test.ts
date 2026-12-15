@@ -174,3 +174,57 @@ test('outsiders cannot see a meeting; people who leave drop off its list', async
   const [meeting] = (await listWeek(app, owner.session)).json().meetings
   assert.deepEqual(meeting.invited, [])
 })
+
+test('invited people answer; only the owner reads why someone declined', async (t) => {
+  const app = await setup(t)
+  const { owner, member, third } = await calendarOn(app)
+  const made = await call(app, owner.session, 'POST', `/api/channels/${app.channelId}/meetings`, {
+    title: 'Release planning',
+    startsAt: at(15),
+    endsAt: at(16),
+    invited: [member.user.id, third.user.id],
+  })
+  const id = made.json().meeting.id
+  const answer = (session: string, body: object) =>
+    call(app, session, 'PUT', `/api/meetings/${id}/answer`, body)
+
+  // The owner is not invited to their own meeting, so does not answer it.
+  assert.equal((await answer(owner.session, { answer: 'going' })).statusCode, 403)
+  assert.equal((await answer(member.session, { answer: 'sure' })).statusCode, 400)
+
+  const going = await answer(member.session, { answer: 'going', reason: 'ignored' })
+  assert.equal(going.statusCode, 200, going.body)
+  assert.deepEqual(going.json().meeting.answers, { [member.user.id]: 'going' })
+
+  const declined = await answer(third.session, {
+    answer: 'declined',
+    reason: '  Customer call at 15:00 ',
+  })
+  assert.equal(declined.json().meeting.answers[third.user.id], 'declined')
+  assert.equal(
+    JSON.stringify(declined.json()).includes('Customer'),
+    false,
+    'the reason stays private',
+  )
+
+  const reasons = `/api/meetings/${id}/reasons`
+  assert.equal((await call(app, member.session, 'GET', reasons)).statusCode, 403)
+  assert.deepEqual((await call(app, owner.session, 'GET', reasons)).json().reasons, [
+    { userId: third.user.id, reason: 'Customer call at 15:00' },
+  ])
+
+  // Changing one's mind to Maybe drops the reason.
+  await answer(third.session, { answer: 'maybe' })
+  assert.deepEqual((await call(app, owner.session, 'GET', reasons)).json().reasons, [])
+
+  // A new title keeps the answers; a new time clears them.
+  const renamed = await call(app, owner.session, 'PATCH', `/api/meetings/${id}`, {
+    title: 'Release sync',
+  })
+  assert.equal(Object.keys(renamed.json().meeting.answers).length, 2)
+  const moved = await call(app, owner.session, 'PATCH', `/api/meetings/${id}`, {
+    startsAt: at(17),
+    endsAt: at(18),
+  })
+  assert.deepEqual(moved.json().meeting.answers, {})
+})
