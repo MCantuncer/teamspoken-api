@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
+import { meetingCancelled, meetingChanged } from '../calendar/meetingRooms.ts'
 import {
   answerMeeting,
   createMeeting,
@@ -17,6 +18,7 @@ import type { Channel, ChannelRole } from '../db/channels.ts'
 import { getMember, memberIds } from '../db/channels.ts'
 import { heldAt } from '../db/users.ts'
 import { AppError, badRequest, forbidden, notFound, parse } from '../errors.ts'
+import { purgeFiles } from '../files/purge.ts'
 
 const channelParams = z.object({ id: z.string().min(1).max(64) })
 const meetingParams = z.object({ id: z.string().min(1).max(64) })
@@ -139,6 +141,7 @@ export async function meetingRoutes(app: FastifyInstance) {
         invited: checkInvited(request, channel.id, body.invited),
       })
       hub.toChannel(channel.id, { type: 'meeting.created', data: meeting })
+      meetingChanged(app, meeting)
       return reply.code(201).send({ meeting })
     },
   )
@@ -163,6 +166,7 @@ export async function meetingRoutes(app: FastifyInstance) {
     })
     if (!meeting) throw notFound('Meeting')
     hub.toChannel(channel.id, { type: 'meeting.updated', data: meeting })
+    meetingChanged(app, meeting)
     return { meeting }
   })
 
@@ -195,7 +199,9 @@ export async function meetingRoutes(app: FastifyInstance) {
     const { id } = parse(meetingParams, request.params)
     const { meeting, channel, role } = meetingAccess(request, id)
     checkCanChange(meeting, role, currentUser(request).id)
+    const keys = meetingCancelled(app, meeting)
     deleteMeeting(db, meeting.id)
+    purgeFiles(app, keys)
     hub.toChannel(channel.id, {
       type: 'meeting.deleted',
       data: { id: meeting.id, channelId: channel.id },

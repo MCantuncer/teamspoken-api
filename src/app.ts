@@ -6,6 +6,7 @@ import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
 } from 'fastify'
+import { startMeetingRooms } from './calendar/meetingRooms.ts'
 import { TimeOutTimers } from './channels/moderation.ts'
 import type { Config } from './config.ts'
 import { bootstrap } from './db/bootstrap.ts'
@@ -129,6 +130,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     },
     { prefix: '/api' },
   )
+
+  // One-time meeting rooms appear, open and close by the clock.
+  const stopMeetingRooms = startMeetingRooms(app)
+  app.addHook('onClose', async () => stopMeetingRooms())
 
   const { ownerInviteCode } = bootstrap(db)
   if (ownerInviteCode) {
