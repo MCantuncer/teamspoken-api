@@ -2,7 +2,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
 import {
+  answerMeeting,
   createMeeting,
+  declineReasons,
   deleteMeeting,
   getMeeting,
   listMeetings,
@@ -23,6 +25,12 @@ const isoTime = z.iso.datetime({ offset: true }).transform((value) => Date.parse
 const title = z.string().trim().min(1).max(120)
 /** Up to 50 people besides the owner: a meeting, not a broadcast. */
 const invited = z.array(z.string().min(1).max(64)).max(50)
+
+const answerBody = z.object({
+  answer: z.enum(['going', 'maybe', 'declined']),
+  // Only with a decline; read by the meeting's owner alone.
+  reason: z.string().trim().max(500).optional(),
+})
 
 const rangeQuery = z.object({ from: isoTime, to: isoTime })
 
@@ -156,6 +164,31 @@ export async function meetingRoutes(app: FastifyInstance) {
     if (!meeting) throw notFound('Meeting')
     hub.toChannel(channel.id, { type: 'meeting.updated', data: meeting })
     return { meeting }
+  })
+
+  /** An invited person answers: Going, Maybe or Declined, a decline with an optional reason. */
+  app.put('/meetings/:id/answer', async (request) => {
+    const { id } = parse(meetingParams, request.params)
+    const { meeting: existing, channel } = meetingAccess(request, id)
+    const { answer, reason } = parse(answerBody, request.body)
+    const userId = currentUser(request).id
+    if (!answerMeeting(db, existing.id, userId, answer, reason || null)) {
+      throw forbidden('Only invited people answer a meeting')
+    }
+    const meeting = getMeeting(db, existing.id)
+    if (!meeting) throw notFound('Meeting')
+    hub.toChannel(channel.id, { type: 'meeting.updated', data: meeting })
+    return { meeting }
+  })
+
+  /** Why people declined: the meeting's owner alone reads it. */
+  app.get('/meetings/:id/reasons', async (request) => {
+    const { id } = parse(meetingParams, request.params)
+    const { meeting } = meetingAccess(request, id)
+    if (meeting.ownerId !== currentUser(request).id) {
+      throw forbidden('Only the meeting’s owner reads why people declined')
+    }
+    return { reasons: declineReasons(db, meeting.id) }
   })
 
   app.delete('/meetings/:id', async (request) => {
