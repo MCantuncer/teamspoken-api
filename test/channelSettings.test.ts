@@ -161,3 +161,37 @@ test('deleting a channel takes its icon out of storage', async (t) => {
   await new Promise((done) => setTimeout(done, 10))
   assert.equal(store.keys().filter((key) => key.startsWith('channel-icons/')).length, 0)
 })
+
+test('Calendar and Tasks start off; only admins switch them, and members see the change', async (t) => {
+  const app = await setup(t)
+  const { owner, member } = await ownerAndMember(app)
+  const url = `/api/channels/${app.channelId}`
+  const mine = async (session: string) =>
+    (await call(app, session, 'GET', '/api/channels')).json().channels[0]
+
+  const before = await mine(member.session)
+  assert.equal(before.calendarEnabled, false)
+  assert.equal(before.tasksEnabled, false)
+
+  assert.equal(
+    (await call(app, member.session, 'PATCH', url, { calendarEnabled: true })).statusCode,
+    403,
+  )
+  assert.equal(
+    (await call(app, owner.session, 'PATCH', url, { calendarEnabled: 'yes' })).statusCode,
+    400,
+  )
+
+  const res = await call(app, owner.session, 'PATCH', url, { calendarEnabled: true })
+  assert.equal(res.statusCode, 200, res.body)
+  assert.equal(res.json().channel.calendarEnabled, true)
+  assert.equal(res.json().channel.tasksEnabled, false)
+
+  await call(app, owner.session, 'PATCH', url, { tasksEnabled: true })
+  const after = await mine(member.session)
+  assert.equal(after.calendarEnabled, true)
+  assert.equal(after.tasksEnabled, true)
+
+  await call(app, owner.session, 'PATCH', url, { calendarEnabled: false })
+  assert.equal((await mine(member.session)).calendarEnabled, false)
+})

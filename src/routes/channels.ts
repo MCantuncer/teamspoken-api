@@ -55,6 +55,9 @@ const patchChannelBody = z
       .min(0)
       .max(6 * 60 * 60)
       .optional(),
+    // Calendar and Tasks are off in every channel until an admin turns them on.
+    calendarEnabled: z.boolean().optional(),
+    tasksEnabled: z.boolean().optional(),
   })
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
     message: 'Nothing to update',
