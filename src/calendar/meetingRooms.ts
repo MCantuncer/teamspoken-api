@@ -10,6 +10,8 @@ import { getMeeting, type Meeting } from './meetings.ts'
 
 /** A meeting's room appears in the channel this long before the meeting starts. */
 export const SHOW_BEFORE_MS = 30 * 60_000
+/** Its call opens this long before the start, so people can settle in (and the 5-minute alert's Join works). */
+export const OPENS_BEFORE_MS = 5 * 60_000
 /** How often the clock is read: rooms appear and close within this of their time. */
 const TICK_MS = 15_000
 
@@ -66,16 +68,17 @@ export function readersOf(db: Db, room: Room): string[] {
   return members.filter((userId) => guests.has(userId))
 }
 
-/** A meeting room's call opens at the meeting's start, and not after it has closed. */
+/** A meeting room's call opens 5 minutes before the meeting's start, and not after it has closed. */
 export function checkMeetingOpen(db: Db, room: Room, now = Date.now()) {
   if (!room.meetingId) return
   const meeting = getMeeting(db, room.meetingId)
   if (!meeting || isClosed(db, room.id)) {
     throw new AppError(403, 'meeting_over', 'This meeting is over')
   }
-  if (Date.parse(meeting.startsAt) > now) {
-    throw new AppError(403, 'meeting_not_open', 'The meeting room opens when the meeting starts', {
-      opensAt: meeting.startsAt,
+  const opensAt = Date.parse(meeting.startsAt) - OPENS_BEFORE_MS
+  if (opensAt > now) {
+    throw new AppError(403, 'meeting_not_open', 'The meeting’s call is not open yet', {
+      opensAt: new Date(opensAt).toISOString(),
     })
   }
 }

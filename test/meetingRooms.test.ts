@@ -60,7 +60,7 @@ test('a meeting gets its own room 30 minutes before it starts, not earlier', asy
   assert.equal(all.filter((each) => each.meeting).length, 2)
 })
 
-test('only invited people read and join a meeting room; its call opens at the start', async (t) => {
+test('only invited people read and join a meeting room; its call opens 5 minutes early', async (t) => {
   const app = await setup(t)
   const { owner, member, outsider } = await calendarOn(app)
   await meet(app, owner.session, [member.user.id], 10)
@@ -89,10 +89,10 @@ test('only invited people read and join a meeting room; its call opens at the st
   assert.deepEqual(readersOf(app.db, stored).sort(), [owner.user.id, member.user.id].sort())
 })
 
-test('a started meeting lets its guests into the call', async (t) => {
+test('a meeting starting within 5 minutes lets its guests into the call', async (t) => {
   const app = await setup(t)
   const { owner, member, outsider } = await calendarOn(app)
-  await meet(app, owner.session, [member.user.id], -5)
+  await meet(app, owner.session, [member.user.id], 4)
   const room = await meetingRoom(app, owner.session)
   assert.ok(room)
   const token = await call(app, member.session, 'POST', `/api/rooms/${room.id}/voice-token`, {})
