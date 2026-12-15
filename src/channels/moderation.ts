@@ -21,6 +21,13 @@ export function checkCanWrite(db: Db, room: Room, role: ChannelRole, userId: str
   if (!room.chatEnabled && !atLeast(role, 'manager')) {
     throw new AppError(403, 'chat_disabled', 'Chat in this room is turned off')
   }
+  // A meeting's chat is kept after its room closes, to read, not to add to.
+  if (
+    room.meetingId &&
+    db.prepare('SELECT closed_at FROM rooms WHERE id = ?').pluck().get(room.id) != null
+  ) {
+    throw new AppError(403, 'meeting_over', 'This meeting is over')
+  }
   if (getMember(db, room.channelId, userId)?.timedOutUntil) {
     throw new AppError(403, 'timed_out', 'You are timed out for now')
   }

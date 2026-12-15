@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { WebhookEvent } from 'livekit-server-sdk'
 import { readersOf, syncMeetingRooms } from '../src/calendar/meetingRooms.ts'
 import { getRoom } from '../src/db/rooms.ts'
+import { livekitRoomName } from '../src/livekit/rooms.ts'
+import { applyWebhookEvent } from '../src/livekit/webhook.ts'
 import { call, invite, join, ownerAndMember, rooms, setup, type TestApp } from './helpers.ts'
 
 const MIN = 60_000
@@ -196,4 +199,49 @@ test('nobody knocks on a meeting whose room is not up', async (t) => {
   const meeting = await meet(app, owner.session, [member.user.id], 90)
   const res = await call(app, outsider.session, 'POST', `/api/meetings/${meeting.id}/knock`)
   assert.equal(res.json().error.code, 'meeting_not_up')
+})
+
+test('the last one out ends the meeting; the meeting keeps who came and its chat', async (t) => {
+  const app = await setup(t)
+  const { owner, member, outsider } = await calendarOn(app)
+  const meeting = await meet(app, owner.session, [member.user.id], -10)
+  const room = await meetingRoom(app, owner.session)
+  assert.ok(room)
+  const voice = (event: 'participant_joined' | 'participant_left', userId: string) =>
+    applyWebhookEvent(
+      {
+        event,
+        room: { name: livekitRoomName(room.id) },
+        participant: { identity: userId, sid: `sid-${userId}` },
+      } as unknown as WebhookEvent,
+      app,
+    )
+  voice('participant_joined', owner.user.id)
+  voice('participant_joined', member.user.id)
+  await call(app, member.session, 'POST', `/api/rooms/${room.id}/messages`, { body: 'Notes' })
+
+  const end = () => call(app, owner.session, 'POST', `/api/meetings/${meeting.id}/end`)
+  assert.equal((await end()).json().error.code, 'people_in_call')
+  voice('participant_left', member.user.id)
+  assert.equal(
+    (await call(app, outsider.session, 'POST', `/api/meetings/${meeting.id}/end`)).statusCode,
+    403,
+  )
+  const res = await end()
+  assert.equal(res.statusCode, 200, res.body)
+  const after = res.json().meeting
+  assert.ok(after.endedAt)
+  assert.ok(after.startedAt)
+  assert.deepEqual(after.came.sort(), [owner.user.id, member.user.id].sort())
+  assert.deepEqual(after.room, { id: room.id, closed: true })
+  assert.equal(await meetingRoom(app, owner.session), undefined)
+
+  // Its chat is kept to read, not to add to.
+  const read = await call(app, member.session, 'GET', `/api/rooms/${room.id}/messages`)
+  assert.equal(read.json().messages[0].body, 'Notes')
+  const write = await call(app, member.session, 'POST', `/api/rooms/${room.id}/messages`, {
+    body: 'More',
+  })
+  assert.equal(write.json().error.code, 'meeting_over')
+  assert.equal((await end()).json().error.code, 'meeting_not_up')
 })

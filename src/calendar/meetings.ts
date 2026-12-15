@@ -16,6 +16,13 @@ export type Meeting = {
   endsAt: string
   invited: string[]
   answers: Record<string, Answer>
+  /** Its one-time room once it has had one: where its chat and files stay. */
+  room: { id: string; closed: boolean } | null
+  /** Who joined its call (first join first). */
+  came: string[]
+  /** The first join of its call, and when its room closed: how long it really ran. */
+  startedAt: string | null
+  endedAt: string | null
   createdAt: string
   updatedAt: string
 }
@@ -27,6 +34,7 @@ type MeetingRow = {
   title: string
   starts_at: number
   ends_at: number
+  ended_at: number | null
   created_at: number
   updated_at: number
 }
@@ -37,11 +45,39 @@ export const MAX_MEETING_MS = 24 * 60 * 60 * 1000
 /** The widest window one read may ask for: six weeks, enough for a month view with its edges. */
 export const MAX_RANGE_MS = 42 * 24 * 60 * 60 * 1000
 
-type Guests = { invited: string[]; answers: Record<string, Answer> }
+type Guests = {
+  invited: string[]
+  answers: Record<string, Answer>
+  room: Meeting['room']
+  came: string[]
+  startedAt: number | null
+}
+
+const noGuests = (): Guests => ({ invited: [], answers: {}, room: null, came: [], startedAt: null })
 
 function invitedOf(db: Db, meetingIds: string[]): Map<string, Guests> {
-  const out = new Map<string, Guests>(meetingIds.map((id) => [id, { invited: [], answers: {} }]))
+  const out = new Map<string, Guests>(meetingIds.map((id) => [id, noGuests()]))
   if (!meetingIds.length) return out
+  const marks = meetingIds.map(() => '?').join(', ')
+  for (const row of db
+    .prepare<string[], { meeting_id: string; id: string; closed_at: number | null }>(
+      `SELECT meeting_id, id, closed_at FROM rooms WHERE meeting_id IN (${marks})`,
+    )
+    .all(...meetingIds)) {
+    const guests = out.get(row.meeting_id)
+    if (guests) guests.room = { id: row.id, closed: row.closed_at !== null }
+  }
+  for (const row of db
+    .prepare<string[], { meeting_id: string; user_id: string; joined_at: number }>(
+      `SELECT meeting_id, user_id, joined_at FROM meeting_attendance
+       WHERE meeting_id IN (${marks}) ORDER BY joined_at, user_id`,
+    )
+    .all(...meetingIds)) {
+    const guests = out.get(row.meeting_id)
+    if (!guests) continue
+    guests.came.push(row.user_id)
+    guests.startedAt ??= row.joined_at
+  }
   const rows = db
     .prepare<string[], { meeting_id: string; user_id: string; answer: Answer | null }>(
       `SELECT i.meeting_id, i.user_id, i.answer FROM meeting_invites i
@@ -60,7 +96,10 @@ function invitedOf(db: Db, meetingIds: string[]): Map<string, Guests> {
   return out
 }
 
-const toMeeting = (row: MeetingRow, { invited, answers }: Guests): Meeting => ({
+const toMeeting = (
+  row: MeetingRow,
+  { invited, answers, room, came, startedAt }: Guests,
+): Meeting => ({
   id: row.id,
   channelId: row.channel_id,
   ownerId: row.owner_id,
@@ -69,6 +108,10 @@ const toMeeting = (row: MeetingRow, { invited, answers }: Guests): Meeting => ({
   endsAt: toIso(row.ends_at),
   invited,
   answers,
+  room,
+  came,
+  startedAt: startedAt === null ? null : toIso(startedAt),
+  endedAt: row.ended_at === null ? null : toIso(row.ended_at),
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 })
@@ -78,7 +121,7 @@ function withInvited(db: Db, rows: MeetingRow[]): Meeting[] {
     db,
     rows.map((row) => row.id),
   )
-  return rows.map((row) => toMeeting(row, invited.get(row.id) ?? { invited: [], answers: {} }))
+  return rows.map((row) => toMeeting(row, invited.get(row.id) ?? noGuests()))
 }
 
 export function getMeeting(db: Db, id: string): Meeting | undefined {
@@ -213,4 +256,21 @@ export function declineReasons(db: Db, meetingId: string): { userId: string; rea
     )
     .all(meetingId)
     .map((row) => ({ userId: row.user_id, reason: row.decline_reason }))
+}
+
+/** Someone joined a meeting's call: their first join is kept, and a later leave is forgotten. */
+export function markJoined(db: Db, meetingId: string, userId: string, now = Date.now()) {
+  db.prepare(
+    `INSERT INTO meeting_attendance (meeting_id, user_id, joined_at) VALUES (?, ?, ?)
+     ON CONFLICT (meeting_id, user_id) DO UPDATE SET left_at = NULL`,
+  ).run(meetingId, userId, now)
+}
+
+/** Someone left a meeting's call: their last leave. */
+export function markLeft(db: Db, meetingId: string, userId: string, now = Date.now()) {
+  db.prepare('UPDATE meeting_attendance SET left_at = ? WHERE meeting_id = ? AND user_id = ?').run(
+    now,
+    meetingId,
+    userId,
+  )
 }
