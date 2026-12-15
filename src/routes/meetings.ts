@@ -23,6 +23,16 @@ import {
   type Meeting,
   updateMeeting,
 } from '../calendar/meetings.ts'
+import { EVERY, isTimeZone } from '../calendar/repeat.ts'
+import {
+  chainMeetingIds,
+  createSeries,
+  endChain,
+  getSeries,
+  lastPart,
+  makeSeriesMeetings,
+  setMeetingSeries,
+} from '../calendar/series.ts'
 import { endVoiceCalls } from '../channels/membership.ts'
 import type { Channel, ChannelRole } from '../db/channels.ts'
 import { getMember, memberIds } from '../db/channels.ts'
@@ -49,12 +59,23 @@ const knockAnswerBody = z.object({ letIn: z.boolean() })
 
 const rangeQuery = z.object({ from: isoTime, to: isoTime })
 
+/** How a meeting repeats, read on the wall clock of the asker's time zone. */
+const repeatBody = z.object({
+  every: z.enum(EVERY),
+  until: isoTime.optional(),
+  timeZone: z.string().min(1).max(64),
+})
+
 const createBody = z.object({
   title,
   startsAt: isoTime,
   endsAt: isoTime,
   invited: invited.default([]),
+  repeat: repeatBody.optional(),
 })
+
+/** Which meetings of a series a change or a cancel is for: this one, or this and the later ones. */
+const scope = z.enum(['one', 'following']).default('one')
 
 const patchBody = z
   .object({
@@ -62,10 +83,22 @@ const patchBody = z
     startsAt: isoTime.optional(),
     endsAt: isoTime.optional(),
     invited: invited.optional(),
+    // null: stop repeating from this meeting on.
+    repeat: repeatBody.nullable().optional(),
+    scope,
   })
-  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+  .refine(({ scope: _, ...body }) => Object.values(body).some((value) => value !== undefined), {
     message: 'Nothing to update',
   })
+
+const deleteQuery = z.object({ scope })
+
+function checkRepeat(repeat: z.infer<typeof repeatBody>, startsAt: number) {
+  if (!isTimeZone(repeat.timeZone)) throw badRequest('bad_time_zone', 'Unknown time zone')
+  if (repeat.until !== undefined && repeat.until < startsAt) {
+    throw badRequest('bad_until', 'A repeat must end after its first meeting')
+  }
+}
 
 /** Calendar must be on in the channel; while it is off, its meetings are neither read nor made. */
 function calendarAccess(request: FastifyRequest, channelId: string) {
@@ -145,17 +178,32 @@ export async function meetingRoutes(app: FastifyInstance) {
       checkCanPlan(request, channel)
       const body = parse(createBody, request.body)
       checkTimes(body.startsAt, body.endsAt)
-      const meeting = createMeeting(db, {
+      if (body.repeat) checkRepeat(body.repeat, body.startsAt)
+      const series =
+        body.repeat &&
+        createSeries(db, {
+          channelId: channel.id,
+          every: body.repeat.every,
+          anchorAt: body.startsAt,
+          durationMs: body.endsAt - body.startsAt,
+          timeZone: body.repeat.timeZone,
+          untilAt: body.repeat.until ?? null,
+        })
+      const first = createMeeting(db, {
         channelId: channel.id,
         ownerId: currentUser(request).id,
         title: body.title,
         startsAt: body.startsAt,
         endsAt: body.endsAt,
         invited: checkInvited(request, channel.id, body.invited),
+        seriesId: series ? series.id : null,
       })
-      hub.toChannel(channel.id, { type: 'meeting.created', data: meeting })
-      meetingChanged(app, meeting)
-      return reply.code(201).send({ meeting })
+      const made = series ? makeSeriesMeetings(db, series.id) : []
+      for (const meeting of [first, ...made]) {
+        hub.toChannel(channel.id, { type: 'meeting.created', data: meeting })
+      }
+      meetingChanged(app, first)
+      return reply.code(201).send({ meeting: getMeeting(db, first.id) ?? first })
     },
   )
 
@@ -165,21 +213,113 @@ export async function meetingRoutes(app: FastifyInstance) {
     checkCanChange(existing, role, currentUser(request).id)
     checkCanPlan(request, channel)
     const patch = parse(patchBody, request.body)
-    checkTimes(
-      patch.startsAt ?? Date.parse(existing.startsAt),
-      patch.endsAt ?? Date.parse(existing.endsAt),
-    )
-    const meeting = updateMeeting(db, existing.id, {
+    const startsAt = patch.startsAt ?? Date.parse(existing.startsAt)
+    const endsAt = patch.endsAt ?? Date.parse(existing.endsAt)
+    checkTimes(startsAt, endsAt)
+    if (patch.repeat) checkRepeat(patch.repeat, startsAt)
+    const invitedNow =
+      patch.invited === undefined ? undefined : checkInvited(request, channel.id, patch.invited)
+    const fields = {
       ...(patch.title !== undefined && { title: patch.title }),
-      ...(patch.startsAt !== undefined && { startsAt: patch.startsAt }),
-      ...(patch.endsAt !== undefined && { endsAt: patch.endsAt }),
-      ...(patch.invited !== undefined && {
-        invited: checkInvited(request, channel.id, patch.invited),
-      }),
-    })
+      ...(invitedNow !== undefined && { invited: invitedNow }),
+    }
+    const series = existing.repeat ? getSeries(db, existing.repeat.seriesId) : undefined
+    const timeMoved =
+      startsAt !== Date.parse(existing.startsAt) || endsAt !== Date.parse(existing.endsAt)
+    // A new repeat (or none) always reaches the later meetings: they are made again from here.
+    const following = !!series && (patch.scope === 'following' || patch.repeat !== undefined)
+    const gone: Meeting[] = []
+    const changed: Meeting[] = []
+    const made: Meeting[] = []
+
+    if (following && series) {
+      const later = chainMeetingIds(db, series.rootId, Date.parse(existing.startsAt)).filter(
+        (each) => each !== existing.id,
+      )
+      // The rule and end as last set, from the chain's latest part.
+      const last = lastPart(db, series.rootId) ?? series
+      const rule = patch.repeat === undefined ? last : patch.repeat
+      const remake = timeMoved || patch.repeat !== undefined
+      // The series so far ends before this meeting; this one and the later ones go on in a new one.
+      // Its made-ahead edge stays with the later meetings, which move to the new part.
+      const madeUntil = Math.max(
+        series.madeUntil,
+        ...later.map((laterId) => Date.parse(getMeeting(db, laterId)?.startsAt ?? '') || 0),
+      )
+      endChain(db, series.rootId, Date.parse(existing.startsAt) - 1)
+      if (remake) {
+        for (const laterId of later) {
+          const meeting = getMeeting(db, laterId)
+          if (!meeting) continue
+          purgeFiles(app, meetingCancelled(app, meeting))
+          deleteMeeting(db, laterId)
+          gone.push(meeting)
+        }
+      }
+      const next =
+        rule &&
+        createSeries(db, {
+          channelId: channel.id,
+          every: rule.every,
+          anchorAt: startsAt,
+          durationMs: endsAt - startsAt,
+          timeZone: rule.timeZone,
+          rootId: series.rootId,
+          untilAt:
+            patch.repeat === undefined
+              ? last.untilAt
+              : patch.repeat === null
+                ? null
+                : (patch.repeat.until ?? null),
+        })
+      setMeetingSeries(db, existing.id, next ? next.id : null)
+      if (next && !remake) {
+        db.prepare('UPDATE meeting_series SET made_until = ? WHERE id = ?').run(madeUntil, next.id)
+        for (const laterId of later) {
+          setMeetingSeries(db, laterId, next.id)
+          const meeting = updateMeeting(db, laterId, fields)
+          if (meeting) changed.push(meeting)
+        }
+      }
+      const meeting = updateMeeting(db, existing.id, { ...fields, startsAt, endsAt })
+      if (meeting) changed.unshift(meeting)
+      if (next && remake) made.push(...makeSeriesMeetings(db, next.id))
+    } else {
+      if (!series && patch.repeat) {
+        // Starts repeating: this meeting is the first of a new series.
+        const next = createSeries(db, {
+          channelId: channel.id,
+          every: patch.repeat.every,
+          anchorAt: startsAt,
+          durationMs: endsAt - startsAt,
+          timeZone: patch.repeat.timeZone,
+          untilAt: patch.repeat.until ?? null,
+        })
+        setMeetingSeries(db, existing.id, next.id)
+        const meeting = updateMeeting(db, existing.id, { ...fields, startsAt, endsAt })
+        if (meeting) changed.push(meeting)
+        made.push(...makeSeriesMeetings(db, next.id))
+      } else {
+        const meeting = updateMeeting(db, existing.id, { ...fields, startsAt, endsAt })
+        if (meeting) changed.push(meeting)
+      }
+    }
+
+    for (const meeting of gone) {
+      hub.toChannel(channel.id, {
+        type: 'meeting.deleted',
+        data: { id: meeting.id, channelId: channel.id },
+      })
+    }
+    for (const meeting of changed) {
+      const fresh = getMeeting(db, meeting.id) ?? meeting
+      hub.toChannel(channel.id, { type: 'meeting.updated', data: fresh })
+      meetingChanged(app, fresh)
+    }
+    for (const meeting of made)
+      hub.toChannel(channel.id, { type: 'meeting.created', data: meeting })
+    const meeting = getMeeting(db, existing.id)
     if (!meeting) throw notFound('Meeting')
-    hub.toChannel(channel.id, { type: 'meeting.updated', data: meeting })
-    meetingChanged(app, meeting)
     return { meeting }
   })
 
@@ -285,13 +425,25 @@ export async function meetingRoutes(app: FastifyInstance) {
     const { id } = parse(meetingParams, request.params)
     const { meeting, channel, role } = meetingAccess(request, id)
     checkCanChange(meeting, role, currentUser(request).id)
-    const keys = meetingCancelled(app, meeting)
-    deleteMeeting(db, meeting.id)
-    purgeFiles(app, keys)
-    hub.toChannel(channel.id, {
-      type: 'meeting.deleted',
-      data: { id: meeting.id, channelId: channel.id },
-    })
-    return { ok: true }
+    const { scope: which } = parse(deleteQuery, request.query)
+    const series = meeting.repeat ? getSeries(db, meeting.repeat.seriesId) : undefined
+    const ids =
+      which === 'following' && series
+        ? chainMeetingIds(db, series.rootId, Date.parse(meeting.startsAt))
+        : [meeting.id]
+    if (which === 'following' && series)
+      endChain(db, series.rootId, Date.parse(meeting.startsAt) - 1)
+    for (const each of ids) {
+      const found = each === meeting.id ? meeting : getMeeting(db, each)
+      if (!found) continue
+      const keys = meetingCancelled(app, found)
+      deleteMeeting(db, found.id)
+      purgeFiles(app, keys)
+      hub.toChannel(channel.id, {
+        type: 'meeting.deleted',
+        data: { id: found.id, channelId: channel.id },
+      })
+    }
+    return { ok: true, cancelled: ids.length }
   })
 }
