@@ -1,10 +1,12 @@
+import type { RoomMeeting } from '../calendar/meetingRooms.ts'
 import type { Meeting } from '../calendar/meetings.ts'
 import type { Channel, ChannelMember, MyChannel } from '../db/channels.ts'
 import type { Message } from '../db/messages.ts'
 import type { Room } from '../db/rooms.ts'
 import type { User } from '../db/users.ts'
 
-export type RoomWithVoice = Room & { voice: string[] }
+/** A room as the app gets it: who is in its call, and its meeting when it is a one-time room. */
+export type RoomWithVoice = Room & { voice: string[]; meeting: RoomMeeting | null }
 export type MemberWithPresence = ChannelMember & { online: boolean }
 
 /**

@@ -50,6 +50,7 @@ test('002 turns the friend group into one channel and keeps everything', async (
     '016_calendar_tasks_switches.sql',
     '017_meetings.sql',
     '018_meeting_answers.sql',
+    '019_meeting_rooms.sql',
   ])
   assert.equal(db.pragma('foreign_keys', { simple: true }), 1, 'foreign keys back on')
   assert.deepEqual(db.pragma('foreign_key_check'), [])
@@ -82,6 +83,9 @@ test('002 turns the friend group into one channel and keeps everything', async (
       // 004: rooms from before chat-only rooms keep their voice.
       voice_enabled: 1,
       created_at: 500,
+      // 019: no room from before belongs to a meeting.
+      meeting_id: null,
+      closed_at: null,
     },
     {
       id: 'r2',
@@ -91,6 +95,8 @@ test('002 turns the friend group into one channel and keeps everything', async (
       chat_enabled: 1,
       voice_enabled: 1,
       created_at: 600,
+      meeting_id: null,
+      closed_at: null,
     },
   ])
   assert.deepEqual(

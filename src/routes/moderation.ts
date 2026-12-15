@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { channelAccess, currentUser, outranks, requireUser } from '../auth/guards.ts'
+import { checkMeetingGuest, checkMeetingOpen } from '../calendar/meetingRooms.ts'
 import { removeFromChannel } from '../channels/membership.ts'
 import {
   announceMember,
@@ -97,6 +98,8 @@ export async function moderationRoutes(app: FastifyInstance) {
     const to = getRoom(db, roomId)
     if (!to || to.channelId !== channel.id) throw notFound('Room')
     if (!to.voiceEnabled) throw badRequest('voice_disabled', 'That room is chat only')
+    checkMeetingGuest(db, to, member.id)
+    checkMeetingOpen(db, to)
     if (to.id === from.id) return { ok: true }
     hub.toUsers([member.id], {
       type: 'voice.moved',

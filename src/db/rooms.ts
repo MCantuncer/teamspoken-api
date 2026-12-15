@@ -10,6 +10,8 @@ export type Room = {
   chatEnabled: boolean
   /** False: a chat-only room, with no call. */
   voiceEnabled: boolean
+  /** A meeting's one-time room: only its owner and invited people enter. Null for every other room. */
+  meetingId: string | null
   createdAt: string
 }
 
@@ -20,6 +22,8 @@ type RoomRow = {
   position: number
   chat_enabled: number
   voice_enabled: number
+  meeting_id: string | null
+  closed_at: number | null
   created_at: number
 }
 
@@ -30,13 +34,15 @@ const toRoom = (row: RoomRow): Room => ({
   position: row.position,
   chatEnabled: row.chat_enabled === 1,
   voiceEnabled: row.voice_enabled === 1,
+  meetingId: row.meeting_id,
   createdAt: toIso(row.created_at),
 })
 
 export function listRooms(db: Db, channelId: string): Room[] {
   return db
     .prepare<[string], RoomRow>(
-      'SELECT * FROM rooms WHERE channel_id = ? ORDER BY position, created_at, id',
+      // A meeting room that has closed is no longer in the channel's list.
+      'SELECT * FROM rooms WHERE channel_id = ? AND closed_at IS NULL ORDER BY position, created_at, id',
     )
     .all(channelId)
     .map(toRoom)
@@ -59,7 +65,10 @@ export function createRoom(
   db: Db,
   channelId: string,
   name: string,
-  { voiceEnabled = true }: { voiceEnabled?: boolean | undefined } = {},
+  {
+    voiceEnabled = true,
+    meetingId = null,
+  }: { voiceEnabled?: boolean | undefined; meetingId?: string | null } = {},
 ): Room {
   const position =
     (db
@@ -74,11 +83,13 @@ export function createRoom(
     position,
     chat_enabled: 1,
     voice_enabled: voiceEnabled ? 1 : 0,
+    meeting_id: meetingId,
+    closed_at: null,
     created_at: Date.now(),
   }
   db.prepare(
-    `INSERT INTO rooms (id, channel_id, name, position, chat_enabled, voice_enabled, created_at)
-     VALUES (@id, @channel_id, @name, @position, @chat_enabled, @voice_enabled, @created_at)`,
+    `INSERT INTO rooms (id, channel_id, name, position, chat_enabled, voice_enabled, meeting_id, created_at)
+     VALUES (@id, @channel_id, @name, @position, @chat_enabled, @voice_enabled, @meeting_id, @created_at)`,
   ).run(row)
   return toRoom(row)
 }

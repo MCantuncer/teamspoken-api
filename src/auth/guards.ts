@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
+import { checkMeetingGuest } from '../calendar/meetingRooms.ts'
 import { type Channel, type ChannelRole, getChannel, getRole } from '../db/channels.ts'
 import { getRoom, type Room } from '../db/rooms.ts'
 import { findSessionUserId } from '../db/sessions.ts'
@@ -79,5 +80,6 @@ export function roomAccess(
   const role = room && getRole(db, room.channelId, user.id)
   if (!room || !role) throw notFound('Room')
   checkRole(role, min)
+  checkMeetingGuest(db, room, user.id)
   return { room, role }
 }

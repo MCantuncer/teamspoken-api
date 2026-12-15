@@ -8,6 +8,7 @@ import {
   requireUser,
   roomAccess,
 } from '../auth/guards.ts'
+import { checkMeetingOpen, readersOf, roomView } from '../calendar/meetingRooms.ts'
 import { endVoiceCalls } from '../channels/membership.ts'
 import { checkCanWrite as checkWrite, voiceRightsOf } from '../channels/moderation.ts'
 import type { ChannelRole } from '../db/channels.ts'
@@ -32,7 +33,7 @@ import { heldAt } from '../db/users.ts'
 import { AppError, forbidden, notFound, parse } from '../errors.ts'
 import { fileKeysOf, purgeFiles } from '../files/purge.ts'
 import { createVoiceToken } from '../livekit/tokens.ts'
-import type { RoomWithVoice } from '../realtime/events.ts'
+import type { RoomWithVoice, ServerEvent } from '../realtime/events.ts'
 import { isNewAccount } from '../safety/holds.ts'
 
 /** Messages a minute that an account younger than NEW_ACCOUNT_HOURS may send. */
@@ -95,10 +96,18 @@ const reactionParams = z.object({
 const MENTION = /<@([0-9A-HJKMNP-TV-Z]{26})>/g
 
 export async function roomRoutes(app: FastifyInstance) {
-  const { db, config, hub, voice } = app
+  const { db, config, hub } = app
   app.addHook('preHandler', requireUser)
 
-  const withVoice = (room: Room): RoomWithVoice => ({ ...room, voice: voice.usersIn(room.id) })
+  /** A meeting's room follows its meeting: it is renamed, moved and removed only through it. */
+  const checkNotMeetingRoom = (room: Room) => {
+    if (room.meetingId) {
+      throw new AppError(403, 'meeting_room', 'This room belongs to a meeting; change the meeting')
+    }
+  }
+  const withVoice = (room: Room): RoomWithVoice => roomView(app, room)
+  /** A room's chat events go to whoever reads it: a meeting room's guests, or the channel. */
+  const toReaders = (room: Room, event: ServerEvent) => hub.toUsers(readersOf(db, room), event)
 
   const checkCanWrite = (room: Room, role: ChannelRole, userId: string) =>
     checkWrite(db, room, role, userId)
@@ -146,6 +155,7 @@ export async function roomRoutes(app: FastifyInstance) {
 
   app.patch('/rooms/:id', async (request) => {
     const { room: existing } = roomAccess(request, roomId(request.params), 'admin')
+    checkNotMeetingRoom(existing)
     const patch = parse(patchRoomBody, request.body)
     const { room, moved } = db.transaction(() => {
       const updated = updateRoom(db, existing.id, patch) ?? existing
@@ -166,6 +176,7 @@ export async function roomRoutes(app: FastifyInstance) {
 
   app.delete('/rooms/:id', async (request) => {
     const { room } = roomAccess(request, roomId(request.params), 'admin')
+    checkNotMeetingRoom(room)
     const keys = fileKeysOf(app, [room.id])
     deleteRoom(db, room.id)
     purgeFiles(app, keys)
@@ -224,7 +235,7 @@ export async function roomRoutes(app: FastifyInstance) {
         const file = getFile(db, fileId)
         return { ...created, file: file ? toFileInfo(file) : null }
       })()
-      hub.toChannel(room.channelId, { type: 'message.created', data: message })
+      toReaders(room, { type: 'message.created', data: message })
       return reply.code(201).send({ message })
     },
   )
@@ -238,10 +249,13 @@ export async function roomRoutes(app: FastifyInstance) {
       const user = currentUser(request)
       const { room, role } = roomAccess(request, roomId(request.params))
       checkCanWrite(room, role, user.id)
-      hub.toChannelExcept(room.channelId, user.id, {
-        type: 'typing.started',
-        data: { roomId: room.id, userId: user.id },
-      })
+      hub.toUsers(
+        readersOf(db, room).filter((id) => id !== user.id),
+        {
+          type: 'typing.started',
+          data: { roomId: room.id, userId: user.id },
+        },
+      )
       return reply.code(204).send()
     },
   )
@@ -252,6 +266,7 @@ export async function roomRoutes(app: FastifyInstance) {
     if (!room.voiceEnabled) {
       throw new AppError(403, 'voice_disabled', 'This room is chat only')
     }
+    checkMeetingOpen(db, room)
     const member = getMember(db, room.channelId, user.id)
     if (!member) throw notFound('Room')
     const rights = voiceRightsOf(member, heldAt(db, user.id) !== null)
@@ -285,14 +300,14 @@ export async function roomRoutes(app: FastifyInstance) {
         'message removed by a moderator',
       )
       const removed = getMessage(db, message.id)
-      if (removed) hub.toChannel(room.channelId, { type: 'message.updated', data: removed })
+      if (removed) toReaders(room, { type: 'message.updated', data: removed })
     } else {
       // A removed message stays as it is: its author cannot wipe the trace.
       if (message.removedAt) throw forbidden('A moderator removed this message')
       // The attached image or voice message goes too: its row with the message, its bytes after.
       deleteMessage(db, message.id)
       purgeFiles(app, keys)
-      hub.toChannel(room.channelId, {
+      toReaders(room, {
         type: 'message.deleted',
         data: { id: message.id, roomId: room.id },
       })
@@ -300,7 +315,7 @@ export async function roomRoutes(app: FastifyInstance) {
     // Its replies' quotes change: gone, or "Message removed".
     for (const id of replies) {
       const reply = getMessage(db, id)
-      if (reply) hub.toChannel(room.channelId, { type: 'message.updated', data: reply })
+      if (reply) toReaders(room, { type: 'message.updated', data: reply })
     }
     return { ok: true }
   })
@@ -327,7 +342,7 @@ export async function roomRoutes(app: FastifyInstance) {
         mentions: mentionsIn(body, room.channelId),
       })
       if (!message) throw notFound('Message')
-      hub.toChannel(room.channelId, { type: 'message.updated', data: message })
+      toReaders(room, { type: 'message.updated', data: message })
       return { message }
     },
   )
@@ -357,7 +372,7 @@ export async function roomRoutes(app: FastifyInstance) {
       if (!addReaction(db, id, user.id, emoji)) return { message: existing }
       const message = getMessage(db, id)
       if (!message) throw notFound('Message')
-      hub.toChannel(room.channelId, { type: 'message.updated', data: message })
+      toReaders(room, { type: 'message.updated', data: message })
       return { message }
     },
   )
@@ -375,7 +390,7 @@ export async function roomRoutes(app: FastifyInstance) {
       if (!removeReaction(db, id, user.id, emoji)) return { message: existing }
       const message = getMessage(db, id)
       if (!message) throw notFound('Message')
-      hub.toChannel(room.channelId, { type: 'message.updated', data: message })
+      toReaders(room, { type: 'message.updated', data: message })
       return { message }
     },
   )
