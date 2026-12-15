@@ -154,3 +154,46 @@ test('a meeting room closes after the end once its call is empty, and goes with 
   assert.equal(await meetingRoom(app, owner.session), undefined)
   assert.equal(getRoom(app.db, room.id)?.meetingId, meeting.id)
 })
+
+test('someone not invited asks to join; the owner lets them in or says not now', async (t) => {
+  const app = await setup(t)
+  const { owner, member, outsider } = await calendarOn(app)
+  const meeting = await meet(app, owner.session, [member.user.id], -5)
+  const knock = () => call(app, outsider.session, 'POST', `/api/meetings/${meeting.id}/knock`)
+  const answer = (session: string, letIn: boolean) =>
+    call(app, session, 'PUT', `/api/meetings/${meeting.id}/knocks/${outsider.user.id}`, { letIn })
+
+  assert.equal(
+    (await call(app, member.session, 'POST', `/api/meetings/${meeting.id}/knock`)).json().error
+      .code,
+    'already_invited',
+  )
+  assert.equal((await answer(owner.session, false)).json().error.code, 'no_knock')
+
+  assert.equal((await knock()).statusCode, 204)
+  assert.equal((await answer(member.session, true)).statusCode, 403, 'a guest cannot let people in')
+  assert.equal((await answer(owner.session, false)).statusCode, 200)
+  assert.equal((await answer(owner.session, true)).json().error.code, 'no_knock', 'answered once')
+
+  // After Not now they may knock again at once.
+  assert.equal((await knock()).statusCode, 204)
+  const res = await answer(owner.session, true)
+  assert.equal(res.statusCode, 200, res.body)
+  assert.ok(res.json().meeting.invited.includes(outsider.user.id))
+  assert.equal(res.json().meeting.answers[outsider.user.id], 'going')
+  const room = await meetingRoom(app, outsider.session)
+  assert.ok(room?.meeting?.guests.includes(outsider.user.id))
+  assert.ok(room)
+  assert.equal(
+    (await call(app, outsider.session, 'GET', `/api/rooms/${room.id}/messages`)).statusCode,
+    200,
+  )
+})
+
+test('nobody knocks on a meeting whose room is not up', async (t) => {
+  const app = await setup(t)
+  const { owner, member, outsider } = await calendarOn(app)
+  const meeting = await meet(app, owner.session, [member.user.id], 90)
+  const res = await call(app, outsider.session, 'POST', `/api/meetings/${meeting.id}/knock`)
+  assert.equal(res.json().error.code, 'meeting_not_up')
+})
