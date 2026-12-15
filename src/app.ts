@@ -24,6 +24,7 @@ import { healthRoutes } from './routes/health.ts'
 import { inviteRoutes, inviteUrl } from './routes/invites.ts'
 import { livekitRoutes } from './routes/livekit.ts'
 import { meRoutes } from './routes/me.ts'
+import { meetingRoutes } from './routes/meetings.ts'
 import { moderationRoutes } from './routes/moderation.ts'
 import { reportRoutes } from './routes/reports.ts'
 import { roomRoutes } from './routes/rooms.ts'
@@ -116,6 +117,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       await api.register(authRoutes)
       await api.register(meRoutes)
       await api.register(channelRoutes)
+      await api.register(meetingRoutes)
       await api.register(roomRoutes)
       await api.register(moderationRoutes)
       await api.register(reportRoutes)
