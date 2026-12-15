@@ -21,6 +21,10 @@ export type Channel = {
   invitePolicy: InvitePolicy
   /** Seconds a member waits between messages in a room; 0 is off. Managers and up never wait. */
   slowModeSeconds: number
+  /** The channel shows Calendar (off until an admin turns it on). */
+  calendarEnabled: boolean
+  /** The channel shows Tasks (off until an admin turns it on). */
+  tasksEnabled: boolean
   createdAt: string
 }
 
@@ -47,6 +51,8 @@ type ChannelRow = {
   icon_mime: string | null
   invite_policy: InvitePolicy
   slow_mode_seconds: number
+  calendar_enabled: number
+  tasks_enabled: number
   created_at: number
 }
 
@@ -69,6 +75,8 @@ const toChannel = (row: ChannelRow): Channel => ({
   iconUrl: row.icon_key ? iconUrl(row.id, row.icon_key) : null,
   invitePolicy: row.invite_policy,
   slowModeSeconds: row.slow_mode_seconds,
+  calendarEnabled: row.calendar_enabled === 1,
+  tasksEnabled: row.tasks_enabled === 1,
   createdAt: toIso(row.created_at),
 })
 
@@ -135,6 +143,8 @@ export function createChannel(
     icon_mime: null,
     invite_policy: 'admins',
     slow_mode_seconds: 0,
+    calendar_enabled: 0,
+    tasks_enabled: 0,
     created_at: Date.now(),
   }
   db.prepare(
@@ -153,6 +163,8 @@ export function updateChannel(
     color?: string | undefined
     invitePolicy?: InvitePolicy | undefined
     slowModeSeconds?: number | undefined
+    calendarEnabled?: boolean | undefined
+    tasksEnabled?: boolean | undefined
   },
 ): Channel | undefined {
   if (patch.name !== undefined) {
@@ -170,6 +182,18 @@ export function updateChannel(
   if (patch.slowModeSeconds !== undefined) {
     db.prepare('UPDATE channels SET slow_mode_seconds = ? WHERE id = ?').run(
       patch.slowModeSeconds,
+      id,
+    )
+  }
+  if (patch.calendarEnabled !== undefined) {
+    db.prepare('UPDATE channels SET calendar_enabled = ? WHERE id = ?').run(
+      patch.calendarEnabled ? 1 : 0,
+      id,
+    )
+  }
+  if (patch.tasksEnabled !== undefined) {
+    db.prepare('UPDATE channels SET tasks_enabled = ? WHERE id = ?').run(
+      patch.tasksEnabled ? 1 : 0,
       id,
     )
   }
