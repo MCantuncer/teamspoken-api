@@ -136,12 +136,32 @@ export function syncMeetingRooms(app: FastifyInstance, now = Date.now()) {
   for (const room of ended) {
     // People still talking keep the room open past the end time, until the last one leaves.
     if (app.voice.usersIn(room.id).length) continue
-    db.prepare('UPDATE rooms SET closed_at = ? WHERE id = ?').run(now, room.id)
-    hub.toChannel(room.channel_id, {
-      type: 'room.deleted',
-      data: { id: room.id, channelId: room.channel_id },
-    })
+    closeMeetingRoom(app, room.id, now)
   }
+}
+
+/**
+ * Closes a meeting's room: it leaves the channel's list (its chat stays, for the meeting), and the
+ * meeting is marked ended. Its call must already be empty, or be ended by the caller.
+ */
+export function closeMeetingRoom(app: FastifyInstance, roomId: string, now = Date.now()) {
+  const { db, hub } = app
+  const room = getRoom(db, roomId)
+  if (!room?.meetingId || isClosed(db, roomId)) return
+  const meetingId = room.meetingId
+  db.transaction(() => {
+    db.prepare('UPDATE rooms SET closed_at = ? WHERE id = ?').run(now, roomId)
+    db.prepare('UPDATE meetings SET ended_at = ? WHERE id = ?').run(now, meetingId)
+    db.prepare(
+      'UPDATE meeting_attendance SET left_at = ? WHERE meeting_id = ? AND left_at IS NULL',
+    ).run(now, meetingId)
+  })()
+  hub.toChannel(room.channelId, {
+    type: 'room.deleted',
+    data: { id: roomId, channelId: room.channelId },
+  })
+  const meeting = getMeeting(db, meetingId)
+  if (meeting) hub.toChannel(room.channelId, { type: 'meeting.updated', data: meeting })
 }
 
 /** Runs the clock: now, then every few seconds, until the app closes. */

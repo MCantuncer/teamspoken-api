@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
 import {
   addKnock,
+  closeMeetingRoom,
   guestsOf,
   knockAnswerers,
   meetingCancelled,
@@ -22,6 +23,7 @@ import {
   type Meeting,
   updateMeeting,
 } from '../calendar/meetings.ts'
+import { endVoiceCalls } from '../channels/membership.ts'
 import type { Channel, ChannelRole } from '../db/channels.ts'
 import { getMember, memberIds } from '../db/channels.ts'
 import { heldAt } from '../db/users.ts'
@@ -258,6 +260,25 @@ export async function meetingRoutes(app: FastifyInstance) {
       data: { meetingId: meeting.id, channelId: channel.id, roomId, userId, letIn, by: me.id },
     })
     return { meeting }
+  })
+
+  /**
+   * "Is the meeting over?" Yes, from the last person in its call (or someone with nobody else
+   * left in it): the room closes now instead of at the end time, and the meeting is marked ended.
+   */
+  app.post('/meetings/:id/end', async (request) => {
+    const { id } = parse(meetingParams, request.params)
+    const { meeting } = meetingAccess(request, id)
+    const me = currentUser(request)
+    if (!guestsOf(meeting).includes(me.id)) throw forbidden('Only the meeting’s people end it')
+    const roomId = openRoomOf(db, meeting.id)
+    if (!roomId) throw new AppError(409, 'meeting_not_up', 'This meeting’s room is not open')
+    if (app.voice.usersIn(roomId).some((userId) => userId !== me.id)) {
+      throw new AppError(409, 'people_in_call', 'People are still in the meeting')
+    }
+    endVoiceCalls(app, [roomId])
+    closeMeetingRoom(app, roomId)
+    return { meeting: getMeeting(db, meeting.id) }
   })
 
   app.delete('/meetings/:id', async (request) => {
