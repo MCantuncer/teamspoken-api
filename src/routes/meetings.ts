@@ -1,7 +1,15 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
-import { meetingCancelled, meetingChanged } from '../calendar/meetingRooms.ts'
+import {
+  addKnock,
+  guestsOf,
+  knockAnswerers,
+  meetingCancelled,
+  meetingChanged,
+  openRoomOf,
+  takeKnock,
+} from '../calendar/meetingRooms.ts'
 import {
   answerMeeting,
   createMeeting,
@@ -33,6 +41,9 @@ const answerBody = z.object({
   // Only with a decline; read by the meeting's owner alone.
   reason: z.string().trim().max(500).optional(),
 })
+
+const knockParams = z.object({ id: z.string().min(1).max(64), userId: z.string().min(1).max(64) })
+const knockAnswerBody = z.object({ letIn: z.boolean() })
 
 const rangeQuery = z.object({ from: isoTime, to: isoTime })
 
@@ -193,6 +204,60 @@ export async function meetingRoutes(app: FastifyInstance) {
       throw forbidden('Only the meeting’s owner reads why people declined')
     }
     return { reasons: declineReasons(db, meeting.id) }
+  })
+
+  /**
+   * Ask to join: someone in the channel but not invited knocks on the meeting room's door while it
+   * is up. Its owner (and admins in its call) get Let in / Not now. A second knock within 30
+   * seconds is taken quietly.
+   */
+  app.post(
+    '/meetings/:id/knock',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const { id } = parse(meetingParams, request.params)
+      const { meeting, channel } = meetingAccess(request, id)
+      const user = currentUser(request)
+      checkCanPlan(request, channel)
+      if (guestsOf(meeting).includes(user.id)) {
+        throw new AppError(409, 'already_invited', 'You are invited to this meeting')
+      }
+      const roomId = openRoomOf(db, meeting.id)
+      if (!roomId) throw new AppError(409, 'meeting_not_up', 'This meeting’s room is not open')
+      if (addKnock(app, meeting.id, user.id)) {
+        hub.toUsers(knockAnswerers(app, meeting, roomId), {
+          type: 'meeting.knocked',
+          data: { meetingId: meeting.id, channelId: channel.id, roomId, userId: user.id },
+        })
+      }
+      return reply.code(204).send()
+    },
+  )
+
+  /** Let in (they become invited, as Going) or Not now: the owner and channel admins answer. */
+  app.put('/meetings/:id/knocks/:userId', async (request) => {
+    const { id, userId } = parse(knockParams, request.params)
+    const { meeting: existing, channel, role } = meetingAccess(request, id)
+    const me = currentUser(request)
+    checkCanChange(existing, role, me.id)
+    const { letIn } = parse(knockAnswerBody, request.body)
+    const roomId = openRoomOf(db, existing.id)
+    if (!roomId || !takeKnock(app, existing.id, userId)) {
+      throw new AppError(404, 'no_knock', 'Nobody is waiting to join')
+    }
+    let meeting = existing
+    if (letIn && getMember(db, channel.id, userId)) {
+      updateMeeting(db, existing.id, { invited: [...existing.invited, userId] })
+      answerMeeting(db, existing.id, userId, 'going', null)
+      meeting = getMeeting(db, existing.id) ?? existing
+      hub.toChannel(channel.id, { type: 'meeting.updated', data: meeting })
+      meetingChanged(app, meeting)
+    }
+    hub.toUsers([userId, ...knockAnswerers(app, meeting, roomId)], {
+      type: 'meeting.knockAnswered',
+      data: { meetingId: meeting.id, channelId: channel.id, roomId, userId, letIn, by: me.id },
+    })
+    return { meeting }
   })
 
   app.delete('/meetings/:id', async (request) => {

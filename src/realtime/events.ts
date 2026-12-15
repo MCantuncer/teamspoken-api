@@ -5,6 +5,9 @@ import type { Message } from '../db/messages.ts'
 import type { Room } from '../db/rooms.ts'
 import type { User } from '../db/users.ts'
 
+/** A knock on a meeting room's door. */
+export type MeetingKnock = { meetingId: string; channelId: string; roomId: string; userId: string }
+
 /** A room as the app gets it: who is in its call, and its meeting when it is a one-time room. */
 export type RoomWithVoice = Room & { voice: string[]; meeting: RoomMeeting | null }
 export type MemberWithPresence = ChannelMember & { online: boolean }
@@ -28,6 +31,10 @@ export type ServerEvent =
   | { type: 'meeting.created'; data: Meeting }
   | { type: 'meeting.updated'; data: Meeting }
   | { type: 'meeting.deleted'; data: { id: string; channelId: string } }
+  /** Someone not invited asks to join a meeting's room: to its owner (and admins in its call). */
+  | { type: 'meeting.knocked'; data: MeetingKnock }
+  /** A knock was answered: to the person who knocked and to everyone who heard it. */
+  | { type: 'meeting.knockAnswered'; data: MeetingKnock & { letIn: boolean; by: string } }
   | { type: 'room.created'; data: RoomWithVoice }
   | { type: 'room.updated'; data: RoomWithVoice }
   | { type: 'room.deleted'; data: { id: string; channelId: string } }

@@ -24,6 +24,8 @@ export type RoomMeeting = {
   endsAt: string
   /** The owner first, then the invited people: who may enter. */
   guests: string[]
+  /** What the invited answered (left out: not yet). Reasons stay with the owner. */
+  answers: Meeting['answers']
 }
 
 export const guestsOf = (meeting: Meeting) => [meeting.ownerId, ...meeting.invited]
@@ -38,6 +40,7 @@ export function roomMeeting(db: Db, room: Room): RoomMeeting | null {
     startsAt: meeting.startsAt,
     endsAt: meeting.endsAt,
     guests: guestsOf(meeting),
+    answers: meeting.answers,
   }
 }
 
@@ -197,4 +200,60 @@ export function meetingCancelled(app: FastifyInstance, meeting: Meeting): string
     })
   }
   return keys
+}
+
+/** How long a knock waits for an answer before the same person may knock again. */
+export const KNOCK_AGAIN_MS = 30_000
+
+/** Knocks waiting for an answer, by app (tests run several): `meetingId:userId` to when. */
+const knocksOf = new WeakMap<FastifyInstance, Map<string, number>>()
+const knocks = (app: FastifyInstance) => {
+  let map = knocksOf.get(app)
+  if (!map) {
+    map = new Map()
+    knocksOf.set(app, map)
+  }
+  return map
+}
+
+/** The meeting's room while it is up and not closed: where a knock goes. */
+export function openRoomOf(db: Db, meetingId: string) {
+  const room = roomOfMeeting(db, meetingId)
+  return room && room.closed_at === null ? room.id : undefined
+}
+
+/**
+ * Who hears a knock and may answer it: the meeting's owner, and the channel's admins and owner who
+ * are in its call right now (someone has to be able to let people in when the owner is away).
+ */
+export function knockAnswerers(app: FastifyInstance, meeting: Meeting, roomId: string) {
+  const inCall = new Set(app.voice.usersIn(roomId))
+  const admins = app.db
+    .prepare<[string], { user_id: string }>(
+      "SELECT user_id FROM channel_members WHERE channel_id = ? AND role IN ('owner', 'admin')",
+    )
+    .all(meeting.channelId)
+    .map((row) => row.user_id)
+    .filter((userId) => inCall.has(userId))
+  return [...new Set([meeting.ownerId, ...admins])]
+}
+
+/** Records a knock. False: the same person knocked moments ago and is still waiting. */
+export function addKnock(
+  app: FastifyInstance,
+  meetingId: string,
+  userId: string,
+  now = Date.now(),
+) {
+  const map = knocks(app)
+  const key = `${meetingId}:${userId}`
+  const at = map.get(key)
+  if (at !== undefined && now - at < KNOCK_AGAIN_MS) return false
+  map.set(key, now)
+  return true
+}
+
+/** Takes a knock off the door. False: there was none waiting. */
+export function takeKnock(app: FastifyInstance, meetingId: string, userId: string) {
+  return knocks(app).delete(`${meetingId}:${userId}`)
 }
