@@ -5,6 +5,7 @@ import type { Message } from '../db/messages.ts'
 import type { Room } from '../db/rooms.ts'
 import type { User } from '../db/users.ts'
 import type { InboxItem } from '../inbox/inbox.ts'
+import type { Item, Project } from '../tasks/tasks.ts'
 
 /** A knock on a meeting room's door. */
 export type MeetingKnock = { meetingId: string; channelId: string; roomId: string; userId: string }
@@ -36,6 +37,13 @@ export type ServerEvent =
   | { type: 'meeting.knocked'; data: MeetingKnock }
   /** A knock was answered: to the person who knocked and to everyone who heard it. */
   | { type: 'meeting.knockAnswered'; data: MeetingKnock & { letIn: boolean; by: string } }
+  /** Tasks, to the channel's members: projects and their items. */
+  | { type: 'project.created'; data: Project }
+  | { type: 'project.updated'; data: Project }
+  | { type: 'project.deleted'; data: { id: string; channelId: string } }
+  | { type: 'item.created'; data: Item }
+  | { type: 'item.updated'; data: Item }
+  | { type: 'item.deleted'; data: { id: string; channelId: string; projectId: string } }
   /** Something new in my Inbox; and items I read in another tab. */
   | { type: 'inbox.added'; data: InboxItem }
   | { type: 'inbox.read'; data: { ids: string[] } }

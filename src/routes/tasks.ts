@@ -1,0 +1,263 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import { z } from 'zod'
+import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
+import { getMember } from '../db/channels.ts'
+import { heldAt } from '../db/users.ts'
+import { AppError, conflict, forbidden, notFound, parse } from '../errors.ts'
+import {
+  createItem,
+  createProject,
+  deleteItem,
+  deleteProject,
+  getItem,
+  getProject,
+  ITEM_TYPES,
+  type Item,
+  type ItemInput,
+  itemByKey,
+  keyTaken,
+  listItems,
+  listProjects,
+  PRIORITIES,
+  type Project,
+  updateItem,
+  updateProject,
+} from '../tasks/tasks.ts'
+
+const idParams = z.object({ id: z.string().min(1).max(64) })
+const keyParams = z.object({ id: z.string().min(1).max(64), key: z.string().min(3).max(24) })
+
+/** ATL, WEB2: 2 to 10 capitals and digits, a capital first. */
+const projectKey = z
+  .string()
+  .trim()
+  .transform((value) => value.toUpperCase())
+  .pipe(
+    z.string().regex(/^[A-Z][A-Z0-9]{1,9}$/, 'A key is 2 to 10 letters or digits, a letter first'),
+  )
+const projectName = z.string().trim().min(1).max(60)
+
+const projectBody = z.object({ key: projectKey, name: projectName })
+const projectPatch = z
+  .object({ key: projectKey.optional(), name: projectName.optional() })
+  .refine((body) => body.key !== undefined || body.name !== undefined, {
+    message: 'Nothing to update',
+  })
+
+const day = z.iso.date()
+const itemFields = {
+  type: z.enum(ITEM_TYPES),
+  title: z.string().trim().min(1).max(200),
+  description: z.string().max(20_000),
+  statusId: z.string().min(1).max(64),
+  priority: z.enum(PRIORITIES),
+  assigneeId: z.string().min(1).max(64).nullable(),
+  dueOn: day.nullable(),
+}
+const itemBody = z.object({
+  type: itemFields.type.default('task'),
+  title: itemFields.title,
+  description: itemFields.description.default(''),
+  statusId: itemFields.statusId.optional(),
+  priority: itemFields.priority.default('medium'),
+  assigneeId: itemFields.assigneeId.default(null),
+  dueOn: itemFields.dueOn.default(null),
+})
+const itemPatch = z
+  .object({
+    type: itemFields.type.optional(),
+    title: itemFields.title.optional(),
+    description: itemFields.description.optional(),
+    statusId: itemFields.statusId.optional(),
+    priority: itemFields.priority.optional(),
+    assigneeId: itemFields.assigneeId.optional(),
+    dueOn: itemFields.dueOn.optional(),
+  })
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'Nothing to update',
+  })
+
+/** The channel, when it has Tasks on. */
+function tasksAccess(request: FastifyRequest, channelId: string) {
+  const access = channelAccess(request, channelId)
+  if (!access.channel.tasksEnabled) {
+    throw new AppError(403, 'tasks_off', 'Tasks is turned off in this channel')
+  }
+  return access
+}
+
+function projectAccess(request: FastifyRequest, projectId: string) {
+  const project = getProject(request.server.db, projectId)
+  if (!project) throw notFound('Project')
+  try {
+    return { project, ...tasksAccess(request, project.channelId) }
+  } catch (error) {
+    // Outsiders learn nothing about the project.
+    if (error instanceof AppError && error.statusCode === 404) throw notFound('Project')
+    throw error
+  }
+}
+
+function itemAccess(request: FastifyRequest, itemId: string) {
+  const item = getItem(request.server.db, itemId)
+  if (!item) throw notFound('Item')
+  try {
+    return { item, ...projectAccess(request, item.projectId) }
+  } catch (error) {
+    if (error instanceof AppError && error.statusCode === 404) throw notFound('Item')
+    throw error
+  }
+}
+
+/** On hold or timed out: reading is fine, writing waits. */
+function checkCanWrite(request: FastifyRequest, channelId: string) {
+  const { db } = request.server
+  const user = currentUser(request)
+  if (heldAt(db, user.id) !== null) {
+    throw new AppError(403, 'on_hold', 'Your account is on hold while a report is reviewed')
+  }
+  if (getMember(db, channelId, user.id)?.timedOutUntil) {
+    throw new AppError(403, 'timed_out', 'You are timed out for now')
+  }
+}
+
+function checkStatus(project: Project, statusId: string) {
+  if (!project.statuses.some((status) => status.id === statusId)) {
+    throw new AppError(400, 'bad_status', 'That status is not in this project’s flow')
+  }
+}
+
+function checkAssignee(request: FastifyRequest, channelId: string, assigneeId: string | null) {
+  if (assigneeId && !getMember(request.server.db, channelId, assigneeId)) {
+    throw new AppError(400, 'bad_assignee', 'Only people in the channel can be assigned')
+  }
+}
+
+/** Projects (made by the channel's admins) and their items (anyone in the channel). */
+export async function taskRoutes(app: FastifyInstance) {
+  const { db, hub } = app
+  app.addHook('preHandler', requireUser)
+
+  const projectChanged = (project: Project) =>
+    hub.toChannel(project.channelId, { type: 'project.updated', data: project })
+  const itemChanged = (type: 'item.created' | 'item.updated', item: Item) =>
+    hub.toChannel(item.channelId, { type, data: item })
+
+  app.get('/channels/:id/projects', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { channel } = tasksAccess(request, id)
+    return { projects: listProjects(db, channel.id) }
+  })
+
+  app.post(
+    '/channels/:id/projects',
+    { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } },
+    async (request, reply) => {
+      const { id } = parse(idParams, request.params)
+      const { channel, role } = tasksAccess(request, id)
+      if (!atLeast(role, 'admin')) throw forbidden('Only the channel’s admins make projects')
+      const body = parse(projectBody, request.body)
+      if (keyTaken(db, channel.id, body.key)) {
+        throw conflict('key_taken', 'Another project here has that key')
+      }
+      const project = createProject(db, {
+        ...body,
+        channelId: channel.id,
+        createdBy: currentUser(request).id,
+      })
+      hub.toChannel(channel.id, { type: 'project.created', data: project })
+      return reply.code(201).send({ project })
+    },
+  )
+
+  app.patch('/projects/:id', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { project, role } = projectAccess(request, id)
+    if (!atLeast(role, 'admin')) throw forbidden('Only the channel’s admins change projects')
+    const patch = parse(projectPatch, request.body)
+    if (patch.key && keyTaken(db, project.channelId, patch.key, project.id)) {
+      throw conflict('key_taken', 'Another project here has that key')
+    }
+    const updated = updateProject(db, project.id, patch)
+    if (!updated) throw notFound('Project')
+    projectChanged(updated)
+    // A new key renames every item: they are read again.
+    if (patch.key && patch.key !== project.key) {
+      for (const item of listItems(db, project.id)) itemChanged('item.updated', item)
+    }
+    return { project: updated }
+  })
+
+  app.delete('/projects/:id', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { project, role } = projectAccess(request, id)
+    if (!atLeast(role, 'admin')) throw forbidden('Only the channel’s admins delete projects')
+    deleteProject(db, project.id)
+    hub.toChannel(project.channelId, {
+      type: 'project.deleted',
+      data: { id: project.id, channelId: project.channelId },
+    })
+    return { ok: true }
+  })
+
+  app.get('/projects/:id/items', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { project } = projectAccess(request, id)
+    return { items: listItems(db, project.id) }
+  })
+
+  app.post(
+    '/projects/:id/items',
+    { config: { rateLimit: { max: 120, timeWindow: '10 minutes' } } },
+    async (request, reply) => {
+      const { id } = parse(idParams, request.params)
+      const { project } = projectAccess(request, id)
+      checkCanWrite(request, project.channelId)
+      const body = parse(itemBody, request.body)
+      const first = project.statuses[0]
+      if (!first) throw new AppError(409, 'no_flow', 'This project has no statuses')
+      const statusId = body.statusId ?? first.id
+      checkStatus(project, statusId)
+      checkAssignee(request, project.channelId, body.assigneeId)
+      const item = createItem(db, project.id, currentUser(request).id, { ...body, statusId })
+      itemChanged('item.created', item)
+      return reply.code(201).send({ item })
+    },
+  )
+
+  app.get('/channels/:id/items/:key', async (request) => {
+    const { id, key } = parse(keyParams, request.params)
+    const { channel } = tasksAccess(request, id)
+    const item = itemByKey(db, channel.id, key)
+    if (!item) throw notFound('Item')
+    return { item }
+  })
+
+  app.patch('/items/:id', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { item, project } = itemAccess(request, id)
+    checkCanWrite(request, project.channelId)
+    const patch = parse(itemPatch, request.body) as Partial<ItemInput>
+    if (patch.statusId !== undefined) checkStatus(project, patch.statusId)
+    if (patch.assigneeId !== undefined) checkAssignee(request, project.channelId, patch.assigneeId)
+    const updated = updateItem(db, item.id, patch)
+    if (!updated) throw notFound('Item')
+    itemChanged('item.updated', updated)
+    return { item: updated }
+  })
+
+  /** Who reported it, and the channel's admins, delete an item. */
+  app.delete('/items/:id', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { item, role } = itemAccess(request, id)
+    if (item.reporterId !== currentUser(request).id && !atLeast(role, 'admin')) {
+      throw forbidden('Only who reported it and the channel’s admins delete an item')
+    }
+    deleteItem(db, item.id)
+    hub.toChannel(item.channelId, {
+      type: 'item.deleted',
+      data: { id: item.id, channelId: item.channelId, projectId: item.projectId },
+    })
+    return { ok: true }
+  })
+}

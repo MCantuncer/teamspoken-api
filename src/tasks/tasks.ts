@@ -1,0 +1,292 @@
+import type { Db } from '../db/database.ts'
+import { newId, toIso } from '../db/ids.ts'
+
+export const ITEM_TYPES = ['story', 'task', 'bug'] as const
+export type ItemType = (typeof ITEM_TYPES)[number]
+export const PRIORITIES = ['low', 'medium', 'high', 'highest'] as const
+export type Priority = (typeof PRIORITIES)[number]
+export const CATEGORIES = ['todo', 'doing', 'done'] as const
+export type Category = (typeof CATEGORIES)[number]
+
+export type Status = { id: string; name: string; category: Category; icon: string }
+
+export type Project = {
+  id: string
+  channelId: string
+  key: string
+  name: string
+  /** The flow, in order. */
+  statuses: Status[]
+  createdBy: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type Item = {
+  id: string
+  projectId: string
+  channelId: string
+  /** "ATL-142". */
+  key: string
+  number: number
+  type: ItemType
+  title: string
+  description: string
+  statusId: string
+  priority: Priority
+  assigneeId: string | null
+  reporterId: string | null
+  /** A calendar day, YYYY-MM-DD. */
+  dueOn: string | null
+  /** When it last changed status. */
+  statusAt: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** The flow a new project starts with; the flow builder (step 15) lets a project make its own. */
+export const DEFAULT_FLOW: Omit<Status, 'id'>[] = [
+  { name: 'To do', category: 'todo', icon: 'target' },
+  { name: 'In progress', category: 'doing', icon: 'pulse' },
+  { name: 'In review', category: 'doing', icon: 'eye' },
+  { name: 'Done', category: 'done', icon: 'check' },
+]
+
+type ProjectRow = {
+  id: string
+  channel_id: string
+  key: string
+  name: string
+  next_number: number
+  created_by: string | null
+  created_at: number
+  updated_at: number
+}
+
+type ItemRow = {
+  id: string
+  project_id: string
+  number: number
+  type: ItemType
+  title: string
+  description: string
+  status_id: string
+  priority: Priority
+  assignee_id: string | null
+  reporter_id: string | null
+  due_on: string | null
+  status_at: number
+  created_at: number
+  updated_at: number
+  channel_id: string
+  project_key: string
+}
+
+function statusesOf(db: Db, projectId: string): Status[] {
+  return db
+    .prepare<[string], Status>(
+      'SELECT id, name, category, icon FROM task_statuses WHERE project_id = ? ORDER BY position',
+    )
+    .all(projectId)
+}
+
+const toProject = (db: Db, row: ProjectRow): Project => ({
+  id: row.id,
+  channelId: row.channel_id,
+  key: row.key,
+  name: row.name,
+  statuses: statusesOf(db, row.id),
+  createdBy: row.created_by,
+  createdAt: toIso(row.created_at),
+  updatedAt: toIso(row.updated_at),
+})
+
+const toItem = (row: ItemRow): Item => ({
+  id: row.id,
+  projectId: row.project_id,
+  channelId: row.channel_id,
+  key: `${row.project_key}-${row.number}`,
+  number: row.number,
+  type: row.type,
+  title: row.title,
+  description: row.description,
+  statusId: row.status_id,
+  priority: row.priority,
+  assigneeId: row.assignee_id,
+  reporterId: row.reporter_id,
+  dueOn: row.due_on,
+  statusAt: toIso(row.status_at),
+  createdAt: toIso(row.created_at),
+  updatedAt: toIso(row.updated_at),
+})
+
+const ITEM_SELECT = `SELECT i.*, p.channel_id, p.key AS project_key
+  FROM task_items i JOIN task_projects p ON p.id = i.project_id`
+
+export function listProjects(db: Db, channelId: string): Project[] {
+  return db
+    .prepare<[string], ProjectRow>(
+      'SELECT * FROM task_projects WHERE channel_id = ? ORDER BY created_at, id',
+    )
+    .all(channelId)
+    .map((row) => toProject(db, row))
+}
+
+export function getProject(db: Db, id: string): Project | undefined {
+  const row = db.prepare<[string], ProjectRow>('SELECT * FROM task_projects WHERE id = ?').get(id)
+  return row && toProject(db, row)
+}
+
+export const keyTaken = (db: Db, channelId: string, key: string, exceptId = '') =>
+  !!db
+    .prepare<[string, string, string], { id: string }>(
+      'SELECT id FROM task_projects WHERE channel_id = ? AND key = ? AND id != ?',
+    )
+    .get(channelId, key, exceptId)
+
+export function createProject(
+  db: Db,
+  input: { channelId: string; key: string; name: string; createdBy: string },
+  now = Date.now(),
+): Project {
+  const id = newId()
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO task_projects (id, channel_id, key, name, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, input.channelId, input.key, input.name, input.createdBy, now, now)
+    const add = db.prepare(
+      `INSERT INTO task_statuses (id, project_id, name, category, icon, position)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    DEFAULT_FLOW.forEach((status, position) => {
+      add.run(newId(), id, status.name, status.category, status.icon, position)
+    })
+  })()
+  const project = getProject(db, id)
+  if (!project) throw new Error('project not saved')
+  return project
+}
+
+export function updateProject(
+  db: Db,
+  id: string,
+  patch: { key?: string; name?: string },
+  now = Date.now(),
+) {
+  const row = db.prepare<[string], ProjectRow>('SELECT * FROM task_projects WHERE id = ?').get(id)
+  if (!row) return undefined
+  db.prepare('UPDATE task_projects SET key = ?, name = ?, updated_at = ? WHERE id = ?').run(
+    patch.key ?? row.key,
+    patch.name ?? row.name,
+    now,
+    id,
+  )
+  return getProject(db, id)
+}
+
+export function deleteProject(db: Db, id: string) {
+  db.prepare('DELETE FROM task_projects WHERE id = ?').run(id)
+}
+
+export function listItems(db: Db, projectId: string): Item[] {
+  return db
+    .prepare<[string], ItemRow>(`${ITEM_SELECT} WHERE i.project_id = ? ORDER BY i.number DESC`)
+    .all(projectId)
+    .map(toItem)
+}
+
+export function getItem(db: Db, id: string): Item | undefined {
+  const row = db.prepare<[string], ItemRow>(`${ITEM_SELECT} WHERE i.id = ?`).get(id)
+  return row && toItem(row)
+}
+
+/** An item by its key ("ATL-142") in a channel; keys are not case-sensitive to type. */
+export function itemByKey(db: Db, channelId: string, key: string): Item | undefined {
+  const match = /^([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,9})$/.exec(key)
+  if (!match) return undefined
+  const row = db
+    .prepare<[string, string, number], ItemRow>(
+      `${ITEM_SELECT} WHERE p.channel_id = ? AND p.key = ? AND i.number = ?`,
+    )
+    .get(channelId, (match[1] ?? '').toUpperCase(), Number(match[2]))
+  return row && toItem(row)
+}
+
+export type ItemInput = {
+  type: ItemType
+  title: string
+  description: string
+  statusId: string
+  priority: Priority
+  assigneeId: string | null
+  dueOn: string | null
+}
+
+export function createItem(
+  db: Db,
+  projectId: string,
+  reporterId: string,
+  input: ItemInput,
+  now = Date.now(),
+): Item {
+  const id = newId()
+  db.transaction(() => {
+    const { next_number: number } = db
+      .prepare<[string], { next_number: number }>(
+        'SELECT next_number FROM task_projects WHERE id = ?',
+      )
+      .get(projectId) ?? { next_number: 1 }
+    db.prepare('UPDATE task_projects SET next_number = ? WHERE id = ?').run(number + 1, projectId)
+    db.prepare(
+      `INSERT INTO task_items (id, project_id, number, type, title, description, status_id,
+         priority, assignee_id, reporter_id, due_on, status_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      projectId,
+      number,
+      input.type,
+      input.title,
+      input.description,
+      input.statusId,
+      input.priority,
+      input.assigneeId,
+      reporterId,
+      input.dueOn,
+      now,
+      now,
+      now,
+    )
+  })()
+  const item = getItem(db, id)
+  if (!item) throw new Error('item not saved')
+  return item
+}
+
+export function updateItem(db: Db, id: string, patch: Partial<ItemInput>, now = Date.now()) {
+  const item = getItem(db, id)
+  if (!item) return undefined
+  const next = { ...item, ...patch }
+  const moved = patch.statusId !== undefined && patch.statusId !== item.statusId
+  db.prepare(
+    `UPDATE task_items SET type = ?, title = ?, description = ?, status_id = ?, priority = ?,
+       assignee_id = ?, due_on = ?, status_at = ?, updated_at = ? WHERE id = ?`,
+  ).run(
+    next.type,
+    next.title,
+    next.description,
+    next.statusId,
+    next.priority,
+    next.assigneeId,
+    next.dueOn,
+    moved ? now : Date.parse(item.statusAt),
+    now,
+    id,
+  )
+  return getItem(db, id)
+}
+
+export function deleteItem(db: Db, id: string) {
+  db.prepare('DELETE FROM task_items WHERE id = ?').run(id)
+}
