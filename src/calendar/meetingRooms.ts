@@ -7,6 +7,7 @@ import { AppError } from '../errors.ts'
 import { fileKeysOf } from '../files/purge.ts'
 import type { RoomWithVoice } from '../realtime/events.ts'
 import { getMeeting, type Meeting } from './meetings.ts'
+import { remindSoon } from './notify.ts'
 import { topUpSeries } from './series.ts'
 
 /** A meeting's room appears in the channel this long before the meeting starts. */
@@ -174,6 +175,7 @@ export function startMeetingRooms(app: FastifyInstance): () => void {
         app.hub.toChannel(meeting.channelId, { type: 'meeting.created', data: meeting })
       }
       syncMeetingRooms(app)
+      remindSoon(app)
     } catch (error) {
       app.log.error({ err: error }, 'meeting rooms could not be synced')
     }
