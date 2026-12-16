@@ -5,6 +5,18 @@ import { getMember } from '../db/channels.ts'
 import { heldAt } from '../db/users.ts'
 import { AppError, conflict, forbidden, notFound, parse } from '../errors.ts'
 import {
+  activeSprint,
+  createSprint,
+  deleteSprint,
+  finishSprint,
+  getSprint,
+  listSprints,
+  type Sprint,
+  startSprint,
+  updateSprint,
+  usualPoints,
+} from '../tasks/sprints.ts'
+import {
   createItem,
   createProject,
   deleteItem,
@@ -13,13 +25,15 @@ import {
   getProject,
   ITEM_TYPES,
   type Item,
-  type ItemInput,
+  type ItemPatch,
   itemByKey,
   keyTaken,
   listItems,
   listProjects,
   PRIORITIES,
   type Project,
+  setStatusLimit,
+  statusProject,
   updateItem,
   updateProject,
 } from '../tasks/tasks.ts'
@@ -53,6 +67,8 @@ const itemFields = {
   priority: z.enum(PRIORITIES),
   assigneeId: z.string().min(1).max(64).nullable(),
   dueOn: day.nullable(),
+  points: z.int().min(0).max(100).nullable(),
+  sprintId: z.string().min(1).max(64).nullable(),
 }
 const itemBody = z.object({
   type: itemFields.type.default('task'),
@@ -62,6 +78,8 @@ const itemBody = z.object({
   priority: itemFields.priority.default('medium'),
   assigneeId: itemFields.assigneeId.default(null),
   dueOn: itemFields.dueOn.default(null),
+  points: itemFields.points.default(null),
+  sprintId: itemFields.sprintId.default(null),
 })
 const itemPatch = z
   .object({
@@ -72,10 +90,31 @@ const itemPatch = z
     priority: itemFields.priority.optional(),
     assigneeId: itemFields.assigneeId.optional(),
     dueOn: itemFields.dueOn.optional(),
+    points: itemFields.points.optional(),
+    sprintId: itemFields.sprintId.optional(),
+    rank: z.number().finite().optional(),
   })
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
     message: 'Nothing to update',
   })
+
+const sprintPatch = z
+  .object({
+    name: z.string().trim().min(1).max(60).optional(),
+    goal: z.string().trim().max(200).optional(),
+    startsOn: day.nullable().optional(),
+    endsOn: day.nullable().optional(),
+  })
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'Nothing to update',
+  })
+const sprintStart = z
+  .object({ goal: z.string().trim().max(200).default(''), startsOn: day, endsOn: day })
+  .refine((body) => body.endsOn >= body.startsOn, {
+    message: 'A sprint ends on or after the day it starts',
+  })
+const sprintFinish = z.object({ moveTo: z.string().min(1).max(64).nullable().default(null) })
+const statusPatch = z.object({ wipLimit: z.int().min(1).max(99).nullable() })
 
 /** The channel, when it has Tasks on. */
 function tasksAccess(request: FastifyRequest, channelId: string) {
@@ -130,6 +169,26 @@ function checkStatus(project: Project, statusId: string) {
 function checkAssignee(request: FastifyRequest, channelId: string, assigneeId: string | null) {
   if (assigneeId && !getMember(request.server.db, channelId, assigneeId)) {
     throw new AppError(400, 'bad_assignee', 'Only people in the channel can be assigned')
+  }
+}
+
+function sprintAccess(request: FastifyRequest, sprintId: string) {
+  const sprint = getSprint(request.server.db, sprintId)
+  if (!sprint) throw notFound('Sprint')
+  try {
+    return { sprint, ...projectAccess(request, sprint.projectId) }
+  } catch (error) {
+    if (error instanceof AppError && error.statusCode === 404) throw notFound('Sprint')
+    throw error
+  }
+}
+
+/** Items go into the project's planned or active sprints, never a done one. */
+function checkSprint(request: FastifyRequest, project: Project, sprintId: string | null) {
+  if (!sprintId) return
+  const sprint = getSprint(request.server.db, sprintId)
+  if (!sprint || sprint.projectId !== project.id || sprint.state === 'done') {
+    throw new AppError(400, 'bad_sprint', 'Items go into a planned or active sprint of the project')
   }
 }
 
@@ -219,6 +278,7 @@ export async function taskRoutes(app: FastifyInstance) {
       const statusId = body.statusId ?? first.id
       checkStatus(project, statusId)
       checkAssignee(request, project.channelId, body.assigneeId)
+      checkSprint(request, project, body.sprintId)
       const item = createItem(db, project.id, currentUser(request).id, { ...body, statusId })
       itemChanged('item.created', item)
       return reply.code(201).send({ item })
@@ -237,9 +297,10 @@ export async function taskRoutes(app: FastifyInstance) {
     const { id } = parse(idParams, request.params)
     const { item, project } = itemAccess(request, id)
     checkCanWrite(request, project.channelId)
-    const patch = parse(itemPatch, request.body) as Partial<ItemInput>
+    const patch = parse(itemPatch, request.body) as ItemPatch
     if (patch.statusId !== undefined) checkStatus(project, patch.statusId)
     if (patch.assigneeId !== undefined) checkAssignee(request, project.channelId, patch.assigneeId)
+    if (patch.sprintId !== undefined) checkSprint(request, project, patch.sprintId)
     const updated = updateItem(db, item.id, patch)
     if (!updated) throw notFound('Item')
     itemChanged('item.updated', updated)
@@ -259,5 +320,110 @@ export async function taskRoutes(app: FastifyInstance) {
       data: { id: item.id, channelId: item.channelId, projectId: item.projectId },
     })
     return { ok: true }
+  })
+
+  // Sprints: the channel's admins plan, start and finish them; anyone moves items in and out.
+  const sprintChanged = (type: 'sprint.created' | 'sprint.updated', sprint: Sprint) =>
+    hub.toChannel(sprint.channelId, { type, data: sprint })
+  const itemsChanged = (ids: string[]) => {
+    for (const itemId of ids) {
+      const item = getItem(db, itemId)
+      if (item) itemChanged('item.updated', item)
+    }
+  }
+  const adminOnly = (role: Parameters<typeof atLeast>[0]) => {
+    if (!atLeast(role, 'admin')) throw forbidden('Only the channel’s admins plan sprints')
+  }
+
+  app.get('/projects/:id/sprints', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { project } = projectAccess(request, id)
+    return { sprints: listSprints(db, project.id), usual: usualPoints(db, project.id) }
+  })
+
+  app.post(
+    '/projects/:id/sprints',
+    { config: { rateLimit: { max: 30, timeWindow: '10 minutes' } } },
+    async (request, reply) => {
+      const { id } = parse(idParams, request.params)
+      const { project, role } = projectAccess(request, id)
+      adminOnly(role)
+      const sprint = createSprint(db, project.id)
+      sprintChanged('sprint.created', sprint)
+      return reply.code(201).send({ sprint })
+    },
+  )
+
+  app.patch('/sprints/:id', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { sprint, role } = sprintAccess(request, id)
+    adminOnly(role)
+    if (sprint.state === 'done') throw conflict('sprint_done', 'That sprint is finished')
+    const updated = updateSprint(db, sprint.id, parse(sprintPatch, request.body))
+    if (!updated) throw notFound('Sprint')
+    sprintChanged('sprint.updated', updated)
+    return { sprint: updated }
+  })
+
+  app.post('/sprints/:id/start', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { sprint, role } = sprintAccess(request, id)
+    adminOnly(role)
+    if (sprint.state !== 'planned') throw conflict('not_planned', 'That sprint has started')
+    if (activeSprint(db, sprint.projectId)) {
+      throw conflict('sprint_active', 'Finish the active sprint first')
+    }
+    const started = startSprint(db, sprint.id, parse(sprintStart, request.body))
+    if (!started) throw notFound('Sprint')
+    sprintChanged('sprint.updated', started)
+    return { sprint: started }
+  })
+
+  app.post('/sprints/:id/finish', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { sprint, role } = sprintAccess(request, id)
+    adminOnly(role)
+    if (sprint.state !== 'active') throw conflict('not_active', 'That sprint is not running')
+    const { moveTo } = parse(sprintFinish, request.body ?? {})
+    if (moveTo) {
+      const next = getSprint(db, moveTo)
+      if (!next || next.projectId !== sprint.projectId || next.state !== 'planned') {
+        throw new AppError(400, 'bad_sprint', 'Unfinished items go to a planned sprint')
+      }
+    }
+    const { sprint: finished, moved } = finishSprint(db, sprint.id, moveTo)
+    if (!finished) throw notFound('Sprint')
+    sprintChanged('sprint.updated', finished)
+    itemsChanged(moved)
+    return { sprint: finished, moved: moved.length }
+  })
+
+  app.delete('/sprints/:id', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { sprint, role } = sprintAccess(request, id)
+    adminOnly(role)
+    if (sprint.state !== 'planned') {
+      throw conflict('not_planned', 'Only a sprint that has not started can be deleted')
+    }
+    itemsChanged(deleteSprint(db, sprint.id))
+    hub.toChannel(sprint.channelId, {
+      type: 'sprint.deleted',
+      data: { id: sprint.id, channelId: sprint.channelId, projectId: sprint.projectId },
+    })
+    return { ok: true }
+  })
+
+  /** A status's limit of items at once, set by the channel's admins. */
+  app.patch('/statuses/:id', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const projectId = statusProject(db, id)
+    if (!projectId) throw notFound('Status')
+    const { project, role } = projectAccess(request, projectId)
+    if (!atLeast(role, 'admin')) throw forbidden('Only the channel’s admins change the flow')
+    setStatusLimit(db, id, parse(statusPatch, request.body).wipLimit)
+    const updated = getProject(db, project.id)
+    if (!updated) throw notFound('Project')
+    projectChanged(updated)
+    return { project: updated }
   })
 }

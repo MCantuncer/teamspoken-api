@@ -114,7 +114,7 @@ test('anyone in the channel creates items, numbered in order, in the first statu
   const list = await call(app, member.session, 'GET', `/api/projects/${made.id}/items`)
   assert.deepEqual(
     (list.json().items as Item[]).map((each) => each.key),
-    ['ATL-2', 'ATL-1'],
+    ['ATL-1', 'ATL-2'],
   )
   const byKey = await call(app, member.session, 'GET', `/api/channels/${app.channelId}/items/atl-1`)
   assert.equal(byKey.json().item.id, first.id)
