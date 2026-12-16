@@ -5,6 +5,7 @@ import type { Message } from '../db/messages.ts'
 import type { Room } from '../db/rooms.ts'
 import type { User } from '../db/users.ts'
 import type { InboxItem } from '../inbox/inbox.ts'
+import type { Sprint } from '../tasks/sprints.ts'
 import type { Item, Project } from '../tasks/tasks.ts'
 
 /** A knock on a meeting room's door. */
@@ -44,6 +45,9 @@ export type ServerEvent =
   | { type: 'item.created'; data: Item }
   | { type: 'item.updated'; data: Item }
   | { type: 'item.deleted'; data: { id: string; channelId: string; projectId: string } }
+  | { type: 'sprint.created'; data: Sprint }
+  | { type: 'sprint.updated'; data: Sprint }
+  | { type: 'sprint.deleted'; data: { id: string; channelId: string; projectId: string } }
   /** Something new in my Inbox; and items I read in another tab. */
   | { type: 'inbox.added'; data: InboxItem }
   | { type: 'inbox.read'; data: { ids: string[] } }

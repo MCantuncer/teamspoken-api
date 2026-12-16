@@ -8,7 +8,14 @@ export type Priority = (typeof PRIORITIES)[number]
 export const CATEGORIES = ['todo', 'doing', 'done'] as const
 export type Category = (typeof CATEGORIES)[number]
 
-export type Status = { id: string; name: string; category: Category; icon: string }
+export type Status = {
+  id: string
+  name: string
+  category: Category
+  icon: string
+  /** Most items in it at once; the board turns amber at it. */
+  wipLimit: number | null
+}
 
 export type Project = {
   id: string
@@ -40,12 +47,18 @@ export type Item = {
   dueOn: string | null
   /** When it last changed status. */
   statusAt: string
+  /** Story points. */
+  points: number | null
+  /** Its sprint; none = the backlog. */
+  sprintId: string | null
+  /** Its place in the backlog and on the board: lower comes first. */
+  rank: number
   createdAt: string
   updatedAt: string
 }
 
 /** The flow a new project starts with; the flow builder (step 15) lets a project make its own. */
-export const DEFAULT_FLOW: Omit<Status, 'id'>[] = [
+export const DEFAULT_FLOW: Omit<Status, 'id' | 'wipLimit'>[] = [
   { name: 'To do', category: 'todo', icon: 'target' },
   { name: 'In progress', category: 'doing', icon: 'pulse' },
   { name: 'In review', category: 'doing', icon: 'eye' },
@@ -76,6 +89,9 @@ type ItemRow = {
   reporter_id: string | null
   due_on: string | null
   status_at: number
+  points: number | null
+  sprint_id: string | null
+  rank: number
   created_at: number
   updated_at: number
   channel_id: string
@@ -85,7 +101,8 @@ type ItemRow = {
 function statusesOf(db: Db, projectId: string): Status[] {
   return db
     .prepare<[string], Status>(
-      'SELECT id, name, category, icon FROM task_statuses WHERE project_id = ? ORDER BY position',
+      `SELECT id, name, category, icon, wip_limit AS wipLimit FROM task_statuses
+       WHERE project_id = ? ORDER BY position`,
     )
     .all(projectId)
 }
@@ -116,6 +133,9 @@ const toItem = (row: ItemRow): Item => ({
   reporterId: row.reporter_id,
   dueOn: row.due_on,
   statusAt: toIso(row.status_at),
+  points: row.points,
+  sprintId: row.sprint_id,
+  rank: row.rank,
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 })
@@ -191,7 +211,7 @@ export function deleteProject(db: Db, id: string) {
 
 export function listItems(db: Db, projectId: string): Item[] {
   return db
-    .prepare<[string], ItemRow>(`${ITEM_SELECT} WHERE i.project_id = ? ORDER BY i.number DESC`)
+    .prepare<[string], ItemRow>(`${ITEM_SELECT} WHERE i.project_id = ? ORDER BY i.rank, i.number`)
     .all(projectId)
     .map(toItem)
 }
@@ -221,7 +241,11 @@ export type ItemInput = {
   priority: Priority
   assigneeId: string | null
   dueOn: string | null
+  points: number | null
+  sprintId: string | null
 }
+
+export type ItemPatch = Partial<ItemInput> & { rank?: number }
 
 export function createItem(
   db: Db,
@@ -238,10 +262,17 @@ export function createItem(
       )
       .get(projectId) ?? { next_number: 1 }
     db.prepare('UPDATE task_projects SET next_number = ? WHERE id = ?').run(number + 1, projectId)
+    // New items go to the bottom of the backlog.
+    const { last } = db
+      .prepare<[string], { last: number | null }>(
+        'SELECT MAX(rank) AS last FROM task_items WHERE project_id = ?',
+      )
+      .get(projectId) ?? { last: null }
     db.prepare(
       `INSERT INTO task_items (id, project_id, number, type, title, description, status_id,
-         priority, assignee_id, reporter_id, due_on, status_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         priority, assignee_id, reporter_id, due_on, points, sprint_id, rank, status_at,
+         created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       projectId,
@@ -254,6 +285,9 @@ export function createItem(
       input.assigneeId,
       reporterId,
       input.dueOn,
+      input.points,
+      input.sprintId,
+      (last ?? 0) + 1,
       now,
       now,
       now,
@@ -264,14 +298,15 @@ export function createItem(
   return item
 }
 
-export function updateItem(db: Db, id: string, patch: Partial<ItemInput>, now = Date.now()) {
+export function updateItem(db: Db, id: string, patch: ItemPatch, now = Date.now()) {
   const item = getItem(db, id)
   if (!item) return undefined
   const next = { ...item, ...patch }
   const moved = patch.statusId !== undefined && patch.statusId !== item.statusId
   db.prepare(
     `UPDATE task_items SET type = ?, title = ?, description = ?, status_id = ?, priority = ?,
-       assignee_id = ?, due_on = ?, status_at = ?, updated_at = ? WHERE id = ?`,
+       assignee_id = ?, due_on = ?, points = ?, sprint_id = ?, rank = ?, status_at = ?,
+       updated_at = ? WHERE id = ?`,
   ).run(
     next.type,
     next.title,
@@ -280,6 +315,9 @@ export function updateItem(db: Db, id: string, patch: Partial<ItemInput>, now = 
     next.priority,
     next.assigneeId,
     next.dueOn,
+    next.points,
+    next.sprintId,
+    next.rank,
     moved ? now : Date.parse(item.statusAt),
     now,
     id,
@@ -289,4 +327,14 @@ export function updateItem(db: Db, id: string, patch: Partial<ItemInput>, now = 
 
 export function deleteItem(db: Db, id: string) {
   db.prepare('DELETE FROM task_items WHERE id = ?').run(id)
+}
+
+export function setStatusLimit(db: Db, statusId: string, wipLimit: number | null) {
+  db.prepare('UPDATE task_statuses SET wip_limit = ? WHERE id = ?').run(wipLimit, statusId)
+}
+
+export function statusProject(db: Db, statusId: string) {
+  return db
+    .prepare<[string], { project_id: string }>('SELECT project_id FROM task_statuses WHERE id = ?')
+    .get(statusId)?.project_id
 }
