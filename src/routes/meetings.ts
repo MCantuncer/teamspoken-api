@@ -18,6 +18,7 @@ import {
   deleteMeeting,
   getMeeting,
   listMeetings,
+  listMyMeetings,
   MAX_MEETING_MS,
   MAX_RANGE_MS,
   type Meeting,
@@ -168,6 +169,15 @@ export async function meetingRoutes(app: FastifyInstance) {
       throw badRequest('bad_range', 'Ask for up to six weeks at a time')
     }
     return { meetings: listMeetings(db, channel.id, from, to) }
+  })
+
+  /** Your day: my meetings across my channels with Calendar on, up to six weeks at a time. */
+  app.get('/me/meetings', async (request) => {
+    const { from, to } = parse(rangeQuery, request.query)
+    if (to <= from || to - from > MAX_RANGE_MS) {
+      throw badRequest('bad_range', 'Ask for up to six weeks at a time')
+    }
+    return { meetings: listMyMeetings(db, currentUser(request).id, from, to) }
   })
 
   app.post(

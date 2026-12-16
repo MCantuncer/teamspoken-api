@@ -170,6 +170,25 @@ export function listMeetings(db: Db, channelId: string, from: number, to: number
   return withInvited(db, rows)
 }
 
+/**
+ * My meetings in a window, across every channel I am in with Calendar on: the ones I own and the
+ * ones I am invited to. For Your day.
+ */
+export function listMyMeetings(db: Db, userId: string, from: number, to: number): Meeting[] {
+  const rows = db
+    .prepare<[string, string, string, number, number], MeetingRow>(
+      `SELECT mt.* FROM meetings mt
+       JOIN channels c ON c.id = mt.channel_id AND c.calendar_enabled = 1
+       JOIN channel_members cm ON cm.channel_id = mt.channel_id AND cm.user_id = ?
+       WHERE (mt.owner_id = ? OR EXISTS (SELECT 1 FROM meeting_invites i
+                WHERE i.meeting_id = mt.id AND i.user_id = ?))
+         AND mt.starts_at < ? AND mt.ends_at > ?
+       ORDER BY mt.starts_at, mt.id`,
+    )
+    .all(userId, userId, userId, to, from)
+  return withInvited(db, rows)
+}
+
 function setInvites(db: Db, meetingId: string, userIds: string[], now: number) {
   const keep = new Set(userIds)
   const current = db
