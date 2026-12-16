@@ -15,6 +15,7 @@ import { createMailer, type Mailer } from './email/mailer.ts'
 import { AppError } from './errors.ts'
 import { sweepUnsentFiles } from './files/purge.ts'
 import { type FileStore, memoryStore, storeFromConfig } from './files/store.ts'
+import { sweepInbox } from './inbox/inbox.ts'
 import { VoicePresence } from './livekit/presence.ts'
 import { Hub } from './realtime/hub.ts'
 import { adminRoutes } from './routes/admin.ts'
@@ -22,6 +23,7 @@ import { authRoutes } from './routes/auth.ts'
 import { channelRoutes } from './routes/channels.ts'
 import { fileRoutes } from './routes/files.ts'
 import { healthRoutes } from './routes/health.ts'
+import { inboxRoutes } from './routes/inbox.ts'
 import { inviteRoutes, inviteUrl } from './routes/invites.ts'
 import { livekitRoutes } from './routes/livekit.ts'
 import { meRoutes } from './routes/me.ts'
@@ -68,7 +70,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         : storeFromConfig(config)
   app.decorate('files', files)
   // Uploads nobody sent within the hour are removed, rows and bytes.
-  const sweep = setInterval(() => void sweepUnsentFiles(app), 10 * 60_000)
+  // Inbox items older than 60 days go too.
+  const sweep = setInterval(() => {
+    void sweepUnsentFiles(app)
+    sweepInbox(app.db)
+  }, 10 * 60_000)
   sweep.unref()
   app.decorateRequest('user', null)
   app.decorateRequest('sessionHash', null)
@@ -119,6 +125,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       await api.register(meRoutes)
       await api.register(channelRoutes)
       await api.register(meetingRoutes)
+      await api.register(inboxRoutes)
       await api.register(roomRoutes)
       await api.register(moderationRoutes)
       await api.register(reportRoutes)

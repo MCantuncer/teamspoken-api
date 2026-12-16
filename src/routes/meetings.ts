@@ -23,6 +23,7 @@ import {
   type Meeting,
   updateMeeting,
 } from '../calendar/meetings.ts'
+import { notifyCancelled, notifyDeclined, notifyInvited, notifyMoved } from '../calendar/notify.ts'
 import { EVERY, isTimeZone } from '../calendar/repeat.ts'
 import {
   chainMeetingIds,
@@ -203,7 +204,10 @@ export async function meetingRoutes(app: FastifyInstance) {
         hub.toChannel(channel.id, { type: 'meeting.created', data: meeting })
       }
       meetingChanged(app, first)
-      return reply.code(201).send({ meeting: getMeeting(db, first.id) ?? first })
+      const meeting = getMeeting(db, first.id) ?? first
+      // A series invites once, with its first meeting.
+      notifyInvited(app, meeting, meeting.invited, meeting.ownerId)
+      return reply.code(201).send({ meeting })
     },
   )
 
@@ -320,6 +324,11 @@ export async function meetingRoutes(app: FastifyInstance) {
       hub.toChannel(channel.id, { type: 'meeting.created', data: meeting })
     const meeting = getMeeting(db, existing.id)
     if (!meeting) throw notFound('Meeting')
+    // The Inbox hears of it once, from the meeting that was changed, even for a series.
+    const me = currentUser(request).id
+    const newlyInvited = meeting.invited.filter((userId) => !existing.invited.includes(userId))
+    if (newlyInvited.length) notifyInvited(app, meeting, newlyInvited, me)
+    if (timeMoved) notifyMoved(app, existing, me, newlyInvited)
     return { meeting }
   })
 
@@ -335,6 +344,9 @@ export async function meetingRoutes(app: FastifyInstance) {
     const meeting = getMeeting(db, existing.id)
     if (!meeting) throw notFound('Meeting')
     hub.toChannel(channel.id, { type: 'meeting.updated', data: meeting })
+    if (answer === 'declined' && existing.answers[userId] !== 'declined') {
+      notifyDeclined(app, meeting, userId, reason || null)
+    }
     return { meeting }
   })
 
@@ -444,6 +456,7 @@ export async function meetingRoutes(app: FastifyInstance) {
         data: { id: found.id, channelId: channel.id },
       })
     }
+    notifyCancelled(app, meeting, currentUser(request).id, ids.length)
     return { ok: true, cancelled: ids.length }
   })
 }
