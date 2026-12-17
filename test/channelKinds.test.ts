@@ -16,6 +16,10 @@ test('a new channel starts with its kind’s settings', async (t) => {
   const app = await setup(t)
   const { member } = await ownerAndMember(app)
   confirmEmail(app, member.session)
+  await call(app, member.session, 'PUT', '/api/me/work-profile', {
+    firstName: 'Sam',
+    lastName: 'Reyes',
+  })
   const make = async (body: object) => {
     const res = await call(app, member.session, 'POST', '/api/channels', { name: 'Crew', ...body })
     assert.equal(res.statusCode, 201, res.body)

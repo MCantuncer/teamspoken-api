@@ -19,6 +19,7 @@ import {
 } from '../db/channels.ts'
 import { listRooms } from '../db/rooms.ts'
 import { getAccount } from '../db/users.ts'
+import { requireWorkProfile } from '../db/workProfiles.ts'
 import { AppError, badRequest, conflict, forbidden, notFound, parse } from '../errors.ts'
 import { fileKeysOf, purgeFiles } from '../files/purge.ts'
 
@@ -97,6 +98,7 @@ export async function channelRoutes(app: FastifyInstance) {
             : 'Add and confirm an email in Settings to create a channel.',
         )
       }
+      if (body.kind === 'work') requireWorkProfile(db, user.id)
       const channel = db.transaction(() => {
         const created = createChannelWithLounge(db, {
           name: body.name,

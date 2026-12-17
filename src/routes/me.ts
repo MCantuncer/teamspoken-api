@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { currentUser, requireUser } from '../auth/guards.ts'
 import { emailSchema, hashPassword, passwordSchema, verifyPassword } from '../auth/password.ts'
-import { colorSchema, nicknameSchema } from '../auth/profile.ts'
+import { colorSchema, nicknameSchema, workProfileSchema } from '../auth/profile.ts'
+import { announceMember } from '../channels/moderation.ts'
 import { listMyChannels, setDockOrder } from '../db/channels.ts'
 import { deleteOtherSessions } from '../db/sessions.ts'
 import {
@@ -15,6 +16,7 @@ import {
   setPasswordHash,
   updateUser,
 } from '../db/users.ts'
+import { getWorkProfile, setWorkProfile, workChannelIds } from '../db/workProfiles.ts'
 import { sendVerification } from '../email/send.ts'
 import { badRequest, conflict, emailNotAllowed, parse, unauthorized } from '../errors.ts'
 
@@ -53,10 +55,25 @@ export async function meRoutes(app: FastifyInstance) {
   const { db } = app
   app.addHook('preHandler', requireUser)
 
-  /** Me, and my login: `{ email, emailVerified, hasPassword }` (no email nor password on old accounts). */
+  /**
+   * Me, my login (`{ email, emailVerified, hasPassword }`; no email nor password on old accounts)
+   * and my work profile (null until I fill it in).
+   */
   app.get('/me', async (request) => {
     const user = currentUser(request)
-    return { user, account: getAccount(db, user.id) }
+    return { user, account: getAccount(db, user.id), workProfile: getWorkProfile(db, user.id) }
+  })
+
+  /**
+   * Sets my work profile: what Work channels show instead of my nickname. Every Work channel I am
+   * in sees the change at once.
+   */
+  app.put('/me/work-profile', async (request) => {
+    const me = currentUser(request)
+    const workProfile = parse(workProfileSchema, request.body)
+    setWorkProfile(db, me.id, workProfile)
+    for (const channelId of workChannelIds(db, me.id)) announceMember(app, channelId, me.id)
+    return { workProfile }
   })
 
   /** Checks `currentPassword` when the account has a password; a 400 wrong_password otherwise. */

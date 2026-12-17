@@ -97,6 +97,7 @@ test('email and password log in from a new device; the nickname plays no part', 
       siteAdmin: true,
       onHold: false,
     },
+    workProfile: null,
   })
 })
 

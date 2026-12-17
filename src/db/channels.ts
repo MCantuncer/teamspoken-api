@@ -2,6 +2,7 @@ import type { Db } from './database.ts'
 import { newId, toIso } from './ids.ts'
 import { createRoom } from './rooms.ts'
 import { toUser, type User, type UserRow } from './users.ts'
+import { toWorkProfile, type WorkProfile, type WorkProfileRow } from './workProfiles.ts'
 
 export type ChannelRole = 'owner' | 'admin' | 'manager' | 'member'
 
@@ -44,6 +45,8 @@ export type ChannelMember = User & {
   joinedAt: string
   voiceMuted: boolean
   timedOutUntil: string | null
+  /** In a Work channel only, once they filled it in: their real name, role and time zone. */
+  work?: WorkProfile
 }
 
 export const CHANNEL_KINDS = ['work', 'friends'] as const
@@ -288,15 +291,24 @@ export function countMembers(db: Db, channelId: string): number {
   )
 }
 
-type MemberRow = UserRow & {
-  member_role: ChannelRole
-  joined_at: number
-  voice_muted: number
-  timed_out_until: number | null
-}
+type MemberRow = UserRow &
+  WorkProfileRow & {
+    channel_kind: ChannelKind
+    member_role: ChannelRole
+    joined_at: number
+    voice_muted: number
+    timed_out_until: number | null
+  }
 
-const MEMBER_SELECT = `SELECT u.*, m.role AS member_role, m.joined_at, m.voice_muted, m.timed_out_until
-  FROM channel_members m JOIN users u ON u.id = m.user_id`
+const MEMBER_SELECT = `SELECT u.*, m.role AS member_role, m.joined_at, m.voice_muted, m.timed_out_until,
+  c.kind AS channel_kind
+  FROM channel_members m JOIN users u ON u.id = m.user_id JOIN channels c ON c.id = m.channel_id`
+
+/** A member's work profile, shown in Work channels only. */
+const workOf = (row: MemberRow) => {
+  const work = row.channel_kind === 'work' ? toWorkProfile(row) : null
+  return work ? { work } : {}
+}
 
 const toMember = (row: MemberRow): ChannelMember => ({
   ...toUser(row),
@@ -307,6 +319,7 @@ const toMember = (row: MemberRow): ChannelMember => ({
     row.timed_out_until !== null && row.timed_out_until > Date.now()
       ? toIso(row.timed_out_until)
       : null,
+  ...workOf(row),
 })
 
 export function listMembers(db: Db, channelId: string): ChannelMember[] {
