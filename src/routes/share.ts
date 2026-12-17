@@ -85,11 +85,17 @@ export async function shareRoutes(app: FastifyInstance) {
 
   let shell: { at: number; html: string; headers: Record<string, string> } | undefined
 
-  /** The web app's page, fetched from the web container and kept for half a minute. */
+  /**
+   * The web app's page, fetched from the web container and kept for half a minute. Asked for by
+   * file name: the web server answers `/` with the pre-rendered landing page for visitors with no
+   * session cookie, as this request is.
+   */
   async function loadShell() {
     if (shell && Date.now() - shell.at < SHELL_TTL_MS) return shell
     if (!config.WEB_URL) throw new AppError(404, 'not_found', 'Page not found')
-    const response = await fetch(`${config.WEB_URL}/`, { signal: AbortSignal.timeout(5000) })
+    const response = await fetch(`${config.WEB_URL}/index.html`, {
+      signal: AbortSignal.timeout(5000),
+    })
     if (!response.ok) throw new AppError(502, 'web_unavailable', 'The web app did not answer')
     const headers: Record<string, string> = {}
     for (const name of SHELL_HEADERS) {

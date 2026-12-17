@@ -27,7 +27,13 @@ const isJpeg = (bytes: Buffer) => bytes[0] === 0xff && bytes[1] === 0xd8 && byte
 
 /** The web container, as the API sees it: the app's page with its security headers. */
 async function webServer(t: { after: (fn: () => Promise<void>) => void }) {
-  const server = createServer((_request, response) => {
+  const server = createServer((request, response) => {
+    // Like the web server: `/` is the landing page for a visitor with no session, so the API asks
+    // for the app shell by its file name.
+    if (request.url !== '/index.html') {
+      response.writeHead(404).end()
+      return
+    }
     response.writeHead(200, {
       'content-type': 'text/html',
       'content-security-policy': "default-src 'self'",
