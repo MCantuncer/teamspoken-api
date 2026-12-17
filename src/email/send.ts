@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify'
 import { createEmailVerification, emailVerificationUrl } from '../db/emailVerifications.ts'
 import { createPasswordReset, passwordResetUrl } from '../db/passwordResets.ts'
+import { createWorkEmailCode } from '../db/workProfiles.ts'
 import type { Email } from './mailer.ts'
-import { passwordResetEmail, verificationEmail } from './templates.ts'
+import { passwordResetEmail, verificationEmail, workEmailCodeEmail } from './templates.ts'
 
 /**
  * Sends in the background: the request does not wait on the provider, and a
@@ -42,4 +43,16 @@ export function sendPasswordReset(
     passwordResetEmail(email, user.nickname, passwordResetUrl(app.config.PUBLIC_URL, token)),
     user.id,
   )
+}
+
+/** Mails a work email code, unless one went to this address under a minute ago. */
+export function sendWorkEmailCode(
+  app: FastifyInstance,
+  user: { id: string; nickname: string },
+  email: string,
+): boolean {
+  const code = createWorkEmailCode(app.db, user.id, email)
+  if (!code) return false
+  deliver(app, workEmailCodeEmail(email, user.nickname, code, app.config.PUBLIC_URL), user.id)
+  return true
 }

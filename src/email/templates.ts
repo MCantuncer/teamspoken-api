@@ -181,3 +181,71 @@ export const passwordResetEmail = (to: string, nickname: string, url: string) =>
     ],
     reason: 'You got this email because a password reset was requested for your Speik account.',
   })
+
+/** The work email's code: no link, six digits to type back into Speik. */
+export function workEmailCodeEmail(
+  to: string,
+  nickname: string,
+  code: string,
+  site: string,
+): Email {
+  const { origin, host } = new URL(site)
+  const subject = `${code} is your Speik work email code`
+  const lines = [
+    'Type this code in Speik to use this address as your work email. Work channels show it on your member card.',
+  ]
+  const notes = [
+    'The code works for 15 minutes.',
+    'If you did not ask for it, you can ignore this email. Nothing changes.',
+  ]
+  const reason = 'You got this email because this address was entered as a work email on Speik.'
+  const p = (text: string, extra = '') =>
+    `<p class="sp-soft" style="margin:0 0 16px;font-family:${FONT};font-size:15px;line-height:24px;color:#3f3f46${extra}">${text}</p>`
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="x-apple-disable-message-reformatting">
+<meta name="format-detection" content="telephone=no, date=no, address=no, email=no, url=no">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>${escapeHtml(subject)}</title>
+<style>${STYLE}</style>
+</head>
+<body class="sp-bg" style="margin:0;padding:0;background:#f4f4f5">
+<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="sp-bg" bgcolor="#f4f4f5" style="background:#f4f4f5">
+<tr><td align="center" class="sp-outer" style="padding:48px 16px">
+<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width:480px">
+<tr><td style="padding:0 4px 20px">${wordmark(origin)}</td></tr>
+<tr><td class="sp-card" bgcolor="#ffffff" style="background:#ffffff;border:1px solid #e4e4e7;border-radius:16px;padding:40px">
+<h1 class="sp-title sp-text" style="margin:0 0 20px;font-family:${FONT};font-size:24px;line-height:30px;font-weight:600;letter-spacing:-0.4px;color:#0b0b0c">Confirm your work email</h1>
+${p(`Hi ${escapeHtml(nickname)},`)}
+${p(escapeHtml(lines[0] ?? ''), ';margin-bottom:24px')}
+<p class="sp-text" style="margin:0 0 28px;font-family:${FONT};font-size:32px;line-height:40px;font-weight:600;letter-spacing:8px;font-variant-numeric:tabular-nums;color:#0b0b0c">${escapeHtml(code)}</p>
+${notes.map((note) => `<p class="sp-faint" style="margin:0 0 8px;font-family:${FONT};font-size:13px;line-height:20px;color:#71717a">${escapeHtml(note)}</p>`).join('\n')}
+</td></tr>
+<tr><td class="sp-foot" style="padding:24px 4px 0">
+<p class="sp-faint" style="margin:0 0 4px;font-family:${FONT};font-size:12px;line-height:18px;color:#71717a">${escapeHtml(reason)}</p>
+<p class="sp-faint" style="margin:0;font-family:${FONT};font-size:12px;line-height:18px;color:#71717a">Sent by <a href="${escapeHtml(origin)}" style="color:#52525b;text-decoration:none">${escapeHtml(host)}</a>. Replies to this address are not read.</p>
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`
+  const text = [
+    `Hi ${nickname},`,
+    '',
+    lines[0],
+    '',
+    `Your code: ${code}`,
+    '',
+    ...notes,
+    '',
+    '--',
+    reason,
+    `Sent by ${host}. Replies to this address are not read.`,
+  ].join('\n')
+  return { to, subject, text, html }
+}

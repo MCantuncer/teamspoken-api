@@ -48,10 +48,11 @@ test('the work profile is set once and read back on /me', async (t) => {
     lastName: 'Collins',
     role: null,
     timeZone: null,
+    email: null,
   })
   await call(app, member.session, 'PUT', '/api/me/work-profile', PROFILE)
   me = await call(app, member.session, 'GET', '/api/me')
-  assert.deepEqual(me.json().workProfile, PROFILE)
+  assert.deepEqual(me.json().workProfile, { ...PROFILE, email: null })
 })
 
 test('a Work channel needs a work profile to make or join', async (t) => {
@@ -137,7 +138,7 @@ test('only Work channels show the work profile', async (t) => {
   const code = await invite(app, owner.session, atlas.id)
   await call(app, member.session, 'POST', `/api/invites/${code}/accept`)
   const inWork = (await members(atlas.id)).find((m) => m.id === owner.user.id)
-  assert.deepEqual(inWork?.work, PROFILE)
+  assert.deepEqual(inWork?.work, { ...PROFILE, email: null })
   // The nickname stays what it is; the app shows the work name in Work channels.
   assert.equal(inWork?.nickname, 'Owner')
 })
