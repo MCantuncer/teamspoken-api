@@ -89,6 +89,17 @@ export function setWorkEmail(db: Db, userId: string, email: string | null) {
   db.prepare('DELETE FROM work_email_codes WHERE user_id = ?').run(userId)
 }
 
+/** Makes `email` the work email of someone with a profile and none yet; true when it did. */
+export function adoptWorkEmail(db: Db, userId: string, email: string): boolean {
+  return (
+    db
+      .prepare(
+        'UPDATE users SET work_email = ? WHERE id = ? AND work_first_name IS NOT NULL AND work_email IS NULL',
+      )
+      .run(email, userId).changes > 0
+  )
+}
+
 /** The address a code went to and is still waiting for, if any. */
 export function pendingWorkEmail(db: Db, userId: string): string | null {
   return (

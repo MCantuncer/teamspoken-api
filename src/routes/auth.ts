@@ -11,6 +11,7 @@ import {
 import { nicknameSchema, randomAvatarColor, workProfileSchema } from '../auth/profile.ts'
 import { clearSessionCookie, startSession } from '../auth/session.ts'
 import { addToChannel, announceJoin } from '../channels/membership.ts'
+import { announceMember } from '../channels/moderation.ts'
 import { getChannel } from '../db/channels.ts'
 import { consumeEmailVerification } from '../db/emailVerifications.ts'
 import { consumeInvite } from '../db/invites.ts'
@@ -32,7 +33,7 @@ import {
   setEmail,
   setPasswordHash,
 } from '../db/users.ts'
-import { setWorkProfile } from '../db/workProfiles.ts'
+import { adoptWorkEmail, setWorkProfile, workChannelIds } from '../db/workProfiles.ts'
 import { sendPasswordReset, sendVerification } from '../email/send.ts'
 import { AppError, badRequest, conflict, emailNotAllowed, parse } from '../errors.ts'
 
@@ -220,6 +221,13 @@ export async function authRoutes(app: FastifyInstance) {
     const found = consumeEmailVerification(db, token)
     if (!found || !markEmailVerified(db, found.userId, found.emailKey)) {
       throw badRequest('invalid_link', 'This link is invalid, expired or already used')
+    }
+    // Someone who joined a Work channel when signing up has no work email yet: the address they
+    // just confirmed becomes it, as the work profile said it would.
+    const { email } = getAccount(db, found.userId)
+    if (email && adoptWorkEmail(db, found.userId, email)) {
+      for (const channelId of workChannelIds(db, found.userId))
+        announceMember(app, channelId, found.userId)
     }
     app.log.info({ userId: found.userId }, 'email confirmed')
     return { ok: true }

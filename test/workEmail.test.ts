@@ -131,3 +131,37 @@ test('five wrong codes use the code up', async (t) => {
   const late = await call(app, member.session, 'POST', '/api/me/work-email/confirm', { code })
   assert.equal(late.json().error.code, 'code_expired')
 })
+
+test('a new Work member’s sign-in email becomes the work email once confirmed', async (t) => {
+  const app = await setup(t)
+  const { owner } = await ownerAndMember(app)
+  confirmEmail(app, owner.session)
+  await call(app, owner.session, 'PUT', '/api/me/work-profile', {
+    firstName: 'Maya',
+    lastName: 'Collins',
+  })
+  const atlas = (
+    await call(app, owner.session, 'POST', '/api/channels', { name: 'Atlas', kind: 'work' })
+  ).json().channel.id as string
+  const code = await invite(app, owner.session, atlas)
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/auth/join',
+    payload: {
+      code,
+      nickname: 'Noor',
+      email: 'noor@atlas.dev',
+      password: 'correct horse battery',
+      workProfile: { firstName: 'Noor', lastName: 'Haddad' },
+    },
+  })
+  assert.equal(res.statusCode, 201, res.body)
+  const link = app.outbox.find((mail) => mail.to === 'noor@atlas.dev')?.text ?? ''
+  const token = /verify-email\/([\w-]+)/.exec(link)?.[1]
+  assert.ok(token)
+  await app.inject({ method: 'POST', url: '/api/auth/verify-email', payload: { token } })
+  const members = (await call(app, owner.session, 'GET', `/api/channels/${atlas}/members`)).json()
+    .members
+  const noor = members.find((m: { work?: { firstName: string } }) => m.work?.firstName === 'Noor')
+  assert.equal(noor.work.email, 'noor@atlas.dev')
+})
