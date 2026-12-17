@@ -13,6 +13,7 @@ import {
   listUsableInvites,
   revokeInvite,
 } from '../db/invites.ts'
+import { requireWorkProfile } from '../db/workProfiles.ts'
 import { AppError, badRequest, notFound, parse } from '../errors.ts'
 import { sendIcon } from './files.ts'
 
@@ -60,6 +61,8 @@ export async function inviteRoutes(app: FastifyInstance) {
           name: channel.name,
           initials: channel.initials,
           color: channel.color,
+          // Work channels ask for a work profile before the join.
+          kind: channel.kind,
           // Whoever holds a usable invite may see the channel's icon, signed in or not.
           iconUrl: icon
             ? `/api/invites/${encodeURIComponent(params.code)}/icon?v=${encodeURIComponent(icon.key.split('/').pop() ?? '')}`
@@ -101,6 +104,7 @@ export async function inviteRoutes(app: FastifyInstance) {
         if (isBannedFrom(db, invite.channel_id, user.id)) {
           throw new AppError(403, 'banned', 'You can’t join this channel')
         }
+        if (getChannel(db, invite.channel_id)?.kind === 'work') requireWorkProfile(db, user.id)
         const channelId = consumeInvite(db, params.code)
         if (!channelId) throw invalidInvite()
         addToChannel(db, channelId, user.id)

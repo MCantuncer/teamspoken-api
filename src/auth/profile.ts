@@ -36,3 +36,42 @@ export const colorSchema = z
   .string()
   .regex(/^#[0-9a-fA-F]{6}$/, 'Colour must be a hex value like #60a5fa')
   .transform((value) => value.toLowerCase())
+
+/** A name part or a role: 1 to `max` characters after trimming, no control characters. */
+const plainText = (what: string, max: number) =>
+  z
+    .string()
+    .transform((value) => value.normalize('NFC').trim())
+    .pipe(
+      z
+        .string()
+        .refine((value) => value.length > 0, `${what} is required`)
+        .refine((value) => [...value].length <= max, `${what} must be at most ${max} characters`)
+        .refine((value) => !/\p{C}/u.test(value), `${what} contains invalid characters`),
+    )
+
+/** True for a time zone the runtime knows, such as `Europe/Istanbul`. */
+const knownZone = (zone: string) => {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: zone })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The work profile: names required; role and time zone optional (empty or null clears them). */
+export const workProfileSchema = z.object({
+  firstName: plainText('First name', 40),
+  lastName: plainText('Last name', 40),
+  role: z
+    .union([z.literal(''), plainText('Role', 60)])
+    .nullish()
+    .transform((value) => value || null),
+  timeZone: z
+    .string()
+    .max(64)
+    .refine((zone) => zone === '' || knownZone(zone), 'Unknown time zone')
+    .nullish()
+    .transform((value) => value || null),
+})

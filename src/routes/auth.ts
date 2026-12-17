@@ -8,7 +8,7 @@ import {
   passwordSchema,
   verifyPassword,
 } from '../auth/password.ts'
-import { nicknameSchema, randomAvatarColor } from '../auth/profile.ts'
+import { nicknameSchema, randomAvatarColor, workProfileSchema } from '../auth/profile.ts'
 import { clearSessionCookie, startSession } from '../auth/session.ts'
 import { addToChannel, announceJoin } from '../channels/membership.ts'
 import { getChannel } from '../db/channels.ts'
@@ -32,6 +32,7 @@ import {
   setEmail,
   setPasswordHash,
 } from '../db/users.ts'
+import { setWorkProfile } from '../db/workProfiles.ts'
 import { sendPasswordReset, sendVerification } from '../email/send.ts'
 import { AppError, badRequest, conflict, emailNotAllowed, parse } from '../errors.ts'
 
@@ -40,6 +41,8 @@ const joinBody = z.object({
   nickname: nicknameSchema,
   email: emailSchema,
   password: passwordSchema,
+  /** Required when the invite is for a Work channel. */
+  workProfile: workProfileSchema.optional(),
 })
 
 const signUpBody = z.object({
@@ -75,7 +78,7 @@ export async function authRoutes(app: FastifyInstance) {
 
   /** Sign-up: an invite creates the account and makes it a member of the invite's channel. */
   app.post('/auth/join', LIMIT, async (request, reply) => {
-    const { code, nickname, email, password } = parse(joinBody, request.body)
+    const { code, nickname, email, password, workProfile } = parse(joinBody, request.body)
     // Hashed before the transaction: scrypt is slow on purpose and must not hold the database.
     const passwordHash = await hashPassword(password)
 
@@ -86,6 +89,9 @@ export async function authRoutes(app: FastifyInstance) {
       if (!channel) {
         throw badRequest('invalid_invite', 'This invite is invalid, expired or used up')
       }
+      if (channel.kind === 'work' && !workProfile) {
+        throw conflict('work_profile_required', 'Fill in your work profile to join a Work channel')
+      }
       checkEmailAllowed(email)
       if (isEmailTaken(db, email)) {
         throw conflict('email_taken', 'That email already has an account')
@@ -93,6 +99,7 @@ export async function authRoutes(app: FastifyInstance) {
       const user = createUser(db, { nickname, color: randomAvatarColor() })
       setEmail(db, user.id, email)
       setPasswordHash(db, user.id, passwordHash)
+      if (workProfile) setWorkProfile(db, user.id, workProfile)
       const role = addToChannel(db, channel.id, user.id)
       return { user, channel: { ...channel, role } }
     })()
