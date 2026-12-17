@@ -25,6 +25,10 @@ export type Channel = {
   calendarEnabled: boolean
   /** The channel shows Tasks (off until an admin turns it on). */
   tasksEnabled: boolean
+  /** What the channel is for; it set the channel's first settings. */
+  kind: ChannelKind
+  /** Special-day themes and big emoji-only messages. */
+  funEnabled: boolean
   createdAt: string
 }
 
@@ -42,6 +46,28 @@ export type ChannelMember = User & {
   timedOutUntil: string | null
 }
 
+export const CHANNEL_KINDS = ['work', 'friends'] as const
+export type ChannelKind = (typeof CHANNEL_KINDS)[number]
+
+/** The settings a new channel of each kind starts with; each stays an admin's switch. */
+export const KIND_DEFAULTS: Record<
+  ChannelKind,
+  {
+    invitePolicy: InvitePolicy
+    calendarEnabled: boolean
+    tasksEnabled: boolean
+    funEnabled: boolean
+  }
+> = {
+  work: { invitePolicy: 'admins', calendarEnabled: true, tasksEnabled: true, funEnabled: false },
+  friends: {
+    invitePolicy: 'everyone',
+    calendarEnabled: true,
+    tasksEnabled: false,
+    funEnabled: true,
+  },
+}
+
 type ChannelRow = {
   id: string
   name: string
@@ -53,6 +79,8 @@ type ChannelRow = {
   slow_mode_seconds: number
   calendar_enabled: number
   tasks_enabled: number
+  kind: ChannelKind
+  fun_enabled: number
   created_at: number
 }
 
@@ -77,6 +105,8 @@ const toChannel = (row: ChannelRow): Channel => ({
   slowModeSeconds: row.slow_mode_seconds,
   calendarEnabled: row.calendar_enabled === 1,
   tasksEnabled: row.tasks_enabled === 1,
+  kind: row.kind,
+  funEnabled: row.fun_enabled === 1,
   createdAt: toIso(row.created_at),
 })
 
@@ -132,7 +162,7 @@ export function findEmptyChannel(db: Db): Channel | undefined {
 
 export function createChannel(
   db: Db,
-  input: { name: string; initials: string | null; color: string },
+  input: { name: string; initials: string | null; color: string; kind?: ChannelKind },
 ): Channel {
   const row: ChannelRow = {
     id: newId(),
@@ -145,11 +175,23 @@ export function createChannel(
     slow_mode_seconds: 0,
     calendar_enabled: 0,
     tasks_enabled: 0,
+    kind: 'friends',
+    fun_enabled: 1,
     created_at: Date.now(),
   }
+  if (input.kind) {
+    const defaults = KIND_DEFAULTS[input.kind]
+    row.kind = input.kind
+    row.invite_policy = defaults.invitePolicy
+    row.calendar_enabled = defaults.calendarEnabled ? 1 : 0
+    row.tasks_enabled = defaults.tasksEnabled ? 1 : 0
+    row.fun_enabled = defaults.funEnabled ? 1 : 0
+  }
   db.prepare(
-    `INSERT INTO channels (id, name, initials, color, created_at)
-     VALUES (@id, @name, @initials, @color, @created_at)`,
+    `INSERT INTO channels (id, name, initials, color, invite_policy, calendar_enabled,
+       tasks_enabled, kind, fun_enabled, created_at)
+     VALUES (@id, @name, @initials, @color, @invite_policy, @calendar_enabled, @tasks_enabled,
+       @kind, @fun_enabled, @created_at)`,
   ).run(row)
   return toChannel(row)
 }
@@ -165,8 +207,16 @@ export function updateChannel(
     slowModeSeconds?: number | undefined
     calendarEnabled?: boolean | undefined
     tasksEnabled?: boolean | undefined
+    kind?: ChannelKind | undefined
+    funEnabled?: boolean | undefined
   },
 ): Channel | undefined {
+  if (patch.kind !== undefined) {
+    db.prepare('UPDATE channels SET kind = ? WHERE id = ?').run(patch.kind, id)
+  }
+  if (patch.funEnabled !== undefined) {
+    db.prepare('UPDATE channels SET fun_enabled = ? WHERE id = ?').run(patch.funEnabled ? 1 : 0, id)
+  }
   if (patch.name !== undefined) {
     db.prepare('UPDATE channels SET name = ? WHERE id = ?').run(patch.name, id)
   }
@@ -407,7 +457,7 @@ export const DEFAULT_ROOM_NAME = 'Lounge'
 /** A new channel with its first room, so it is usable right away. */
 export function createChannelWithLounge(
   db: Db,
-  input: { name: string; initials: string | null; color: string },
+  input: { name: string; initials: string | null; color: string; kind?: ChannelKind },
 ): Channel {
   const channel = createChannel(db, input)
   createRoom(db, channel.id, DEFAULT_ROOM_NAME)

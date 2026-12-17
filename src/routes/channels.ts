@@ -6,6 +6,7 @@ import { endVoiceCalls, removeFromChannel, withPresence } from '../channels/memb
 import { announceMember } from '../channels/moderation.ts'
 import {
   addMember,
+  CHANNEL_KINDS,
   createChannelWithLounge,
   deleteChannel,
   getChannelIcon,
@@ -39,6 +40,8 @@ const createChannelBody = z.object({
   name: channelName,
   initials: initialsSchema.optional(),
   color: colorSchema.optional(),
+  // Older apps send none: the channel is Friends, with today's defaults.
+  kind: z.enum(CHANNEL_KINDS).optional(),
 })
 
 const patchChannelBody = z
@@ -58,6 +61,9 @@ const patchChannelBody = z
     // Calendar and Tasks are off in every channel until an admin turns them on.
     calendarEnabled: z.boolean().optional(),
     tasksEnabled: z.boolean().optional(),
+    // Only the owner changes what the channel is for; its other settings stay as they are.
+    kind: z.enum(CHANNEL_KINDS).optional(),
+    funEnabled: z.boolean().optional(),
   })
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
     message: 'Nothing to update',
@@ -96,6 +102,7 @@ export async function channelRoutes(app: FastifyInstance) {
           name: body.name,
           initials: body.initials ?? null,
           color: body.color ?? randomAvatarColor(),
+          ...(body.kind ? { kind: body.kind } : {}),
         })
         addMember(db, created.id, user.id, 'owner')
         return { ...created, role: 'owner' as const }
@@ -109,6 +116,9 @@ export async function channelRoutes(app: FastifyInstance) {
     const { id } = parse(channelParams, request.params)
     const { channel: existing, role } = channelAccess(request, id, 'admin')
     const patch = parse(patchChannelBody, request.body)
+    if (patch.kind !== undefined && patch.kind !== existing.kind && role !== 'owner') {
+      throw forbidden('Only the owner changes what the channel is for')
+    }
     const channel = updateChannel(db, existing.id, patch) ?? existing
     hub.toChannel(channel.id, { type: 'channel.updated', data: channel })
     return { channel: { ...channel, role } }
