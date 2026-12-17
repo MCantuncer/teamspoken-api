@@ -16,8 +16,15 @@ import {
   setPasswordHash,
   updateUser,
 } from '../db/users.ts'
-import { getWorkProfile, setWorkProfile, workChannelIds } from '../db/workProfiles.ts'
-import { sendVerification } from '../email/send.ts'
+import {
+  checkWorkEmailCode,
+  getWorkProfile,
+  pendingWorkEmail,
+  setWorkEmail,
+  setWorkProfile,
+  workChannelIds,
+} from '../db/workProfiles.ts'
+import { sendVerification, sendWorkEmailCode } from '../email/send.ts'
 import { badRequest, conflict, emailNotAllowed, parse, unauthorized } from '../errors.ts'
 
 const patchMeBody = z
@@ -45,6 +52,14 @@ const emailBody = z.object({
   currentPassword: z.string().max(1024).optional(),
 })
 
+const workEmailBody = z.object({ email: emailSchema })
+const workCodeBody = z.object({
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'The code is 6 digits'),
+})
+
 const LIMIT = { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } }
 
 const dockOrderBody = z.object({
@@ -61,8 +76,18 @@ export async function meRoutes(app: FastifyInstance) {
    */
   app.get('/me', async (request) => {
     const user = currentUser(request)
-    return { user, account: getAccount(db, user.id), workProfile: getWorkProfile(db, user.id) }
+    return {
+      user,
+      account: getAccount(db, user.id),
+      workProfile: getWorkProfile(db, user.id),
+      workEmailPending: pendingWorkEmail(db, user.id),
+    }
   })
+
+  /** Every Work channel I am in sees my profile as it is now. */
+  const announceWork = (userId: string) => {
+    for (const channelId of workChannelIds(db, userId)) announceMember(app, channelId, userId)
+  }
 
   /**
    * Sets my work profile: what Work channels show instead of my nickname. Every Work channel I am
@@ -70,10 +95,54 @@ export async function meRoutes(app: FastifyInstance) {
    */
   app.put('/me/work-profile', async (request) => {
     const me = currentUser(request)
-    const workProfile = parse(workProfileSchema, request.body)
-    setWorkProfile(db, me.id, workProfile)
-    for (const channelId of workChannelIds(db, me.id)) announceMember(app, channelId, me.id)
-    return { workProfile }
+    setWorkProfile(db, me.id, parse(workProfileSchema, request.body))
+    announceWork(me.id)
+    return { workProfile: getWorkProfile(db, me.id) }
+  })
+
+  /**
+   * Sets my work email. The sign-in email, once confirmed, is kept at once; any other address
+   * gets a 6-digit code first (`pending`), typed back through /me/work-email/confirm. Needs a
+   * work profile. `sent: false`: a code went to that address under a minute ago.
+   */
+  app.put('/me/work-email', LIMIT, async (request) => {
+    const me = currentUser(request)
+    const { email } = parse(workEmailBody, request.body)
+    if (!getWorkProfile(db, me.id)) {
+      throw conflict('work_profile_required', 'Fill in your work profile first')
+    }
+    const account = getAccount(db, me.id)
+    if (account.email && account.emailVerified && emailKey(account.email) === emailKey(email)) {
+      setWorkEmail(db, me.id, account.email)
+      announceWork(me.id)
+      return { workProfile: getWorkProfile(db, me.id), pending: null, sent: false }
+    }
+    if (isEmailBanned(db, email)) throw emailNotAllowed()
+    const sent = sendWorkEmailCode(app, me, email)
+    return { workProfile: getWorkProfile(db, me.id), pending: email, sent }
+  })
+
+  /** Types back the code: right, and the address becomes my work email. */
+  app.post('/me/work-email/confirm', LIMIT, async (request) => {
+    const me = currentUser(request)
+    const { code } = parse(workCodeBody, request.body)
+    const result = checkWorkEmailCode(db, me.id, code)
+    if ('problem' in result) {
+      throw result.problem === 'wrong'
+        ? badRequest('wrong_code', 'That code isn’t right')
+        : badRequest('code_expired', 'That code has expired. Ask for a new one.')
+    }
+    setWorkEmail(db, me.id, result.email)
+    announceWork(me.id)
+    return { workProfile: getWorkProfile(db, me.id) }
+  })
+
+  /** Takes the work email off my member cards. */
+  app.delete('/me/work-email', async (request) => {
+    const me = currentUser(request)
+    setWorkEmail(db, me.id, null)
+    announceWork(me.id)
+    return { workProfile: getWorkProfile(db, me.id) }
   })
 
   /** Checks `currentPassword` when the account has a password; a 400 wrong_password otherwise. */

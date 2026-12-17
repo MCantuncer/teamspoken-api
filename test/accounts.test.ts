@@ -98,6 +98,7 @@ test('email and password log in from a new device; the nickname plays no part', 
       onHold: false,
     },
     workProfile: null,
+    workEmailPending: null,
   })
 })
 
