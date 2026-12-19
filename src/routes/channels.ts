@@ -22,6 +22,7 @@ import { getAccount } from '../db/users.ts'
 import { requireWorkProfile } from '../db/workProfiles.ts'
 import { AppError, badRequest, conflict, forbidden, notFound, parse } from '../errors.ts'
 import { fileKeysOf, purgeFiles } from '../files/purge.ts'
+import { taskFileKeys } from '../tasks/comments.ts'
 
 const channelParams = z.object({ id: z.string().min(1).max(64) })
 const memberParams = z.object({
@@ -131,7 +132,7 @@ export async function channelRoutes(app: FastifyInstance) {
     const { channel } = channelAccess(request, id, 'owner')
     const recipients = memberIds(db, channel.id)
     const roomIds = listRooms(db, channel.id).map((room) => room.id)
-    const keys = fileKeysOf(app, roomIds)
+    const keys = [...fileKeysOf(app, roomIds), ...taskFileKeys(db, { channelId: channel.id })]
     const icon = getChannelIcon(db, channel.id)
     if (icon) keys.push(icon.key)
     deleteChannel(db, channel.id)

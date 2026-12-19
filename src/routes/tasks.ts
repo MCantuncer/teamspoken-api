@@ -4,6 +4,9 @@ import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards
 import { getMember } from '../db/channels.ts'
 import { heldAt } from '../db/users.ts'
 import { AppError, conflict, forbidden, notFound, parse } from '../errors.ts'
+import { purgeFiles } from '../files/purge.ts'
+import { follow, type HistoryField, record, taskFileKeys } from '../tasks/comments.ts'
+import { notifyAssigned, notifyMoved } from '../tasks/notify.ts'
 import {
   activeSprint,
   createSprint,
@@ -117,7 +120,7 @@ const sprintFinish = z.object({ moveTo: z.string().min(1).max(64).nullable().def
 const statusPatch = z.object({ wipLimit: z.int().min(1).max(99).nullable() })
 
 /** The channel, when it has Tasks on. */
-function tasksAccess(request: FastifyRequest, channelId: string) {
+export function tasksAccess(request: FastifyRequest, channelId: string) {
   const access = channelAccess(request, channelId)
   if (!access.channel.tasksEnabled) {
     throw new AppError(403, 'tasks_off', 'Tasks is turned off in this channel')
@@ -125,7 +128,7 @@ function tasksAccess(request: FastifyRequest, channelId: string) {
   return access
 }
 
-function projectAccess(request: FastifyRequest, projectId: string) {
+export function projectAccess(request: FastifyRequest, projectId: string) {
   const project = getProject(request.server.db, projectId)
   if (!project) throw notFound('Project')
   try {
@@ -137,7 +140,7 @@ function projectAccess(request: FastifyRequest, projectId: string) {
   }
 }
 
-function itemAccess(request: FastifyRequest, itemId: string) {
+export function itemAccess(request: FastifyRequest, itemId: string) {
   const item = getItem(request.server.db, itemId)
   if (!item) throw notFound('Item')
   try {
@@ -149,7 +152,7 @@ function itemAccess(request: FastifyRequest, itemId: string) {
 }
 
 /** On hold or timed out: reading is fine, writing waits. */
-function checkCanWrite(request: FastifyRequest, channelId: string) {
+export function checkCanWrite(request: FastifyRequest, channelId: string) {
   const { db } = request.server
   const user = currentUser(request)
   if (heldAt(db, user.id) !== null) {
@@ -201,6 +204,11 @@ export async function taskRoutes(app: FastifyInstance) {
     hub.toChannel(project.channelId, { type: 'project.updated', data: project })
   const itemChanged = (type: 'item.created' | 'item.updated', item: Item) =>
     hub.toChannel(item.channelId, { type, data: item })
+  const activityChanged = (item: Item) =>
+    hub.toChannel(item.channelId, {
+      type: 'item.activity',
+      data: { itemId: item.id, channelId: item.channelId },
+    })
 
   app.get('/channels/:id/projects', async (request) => {
     const { id } = parse(idParams, request.params)
@@ -251,7 +259,9 @@ export async function taskRoutes(app: FastifyInstance) {
     const { id } = parse(idParams, request.params)
     const { project, role } = projectAccess(request, id)
     if (!atLeast(role, 'admin')) throw forbidden('Only the channel’s admins delete projects')
+    const keys = taskFileKeys(db, { projectId: project.id })
     deleteProject(db, project.id)
+    purgeFiles(app, keys)
     hub.toChannel(project.channelId, {
       type: 'project.deleted',
       data: { id: project.id, channelId: project.channelId },
@@ -279,7 +289,15 @@ export async function taskRoutes(app: FastifyInstance) {
       checkStatus(project, statusId)
       checkAssignee(request, project.channelId, body.assigneeId)
       checkSprint(request, project, body.sprintId)
-      const item = createItem(db, project.id, currentUser(request).id, { ...body, statusId })
+      const userId = currentUser(request).id
+      const item = createItem(db, project.id, userId, { ...body, statusId })
+      record(db, { itemId: item.id, actorId: userId, field: 'created' })
+      // Who reported it and who has it follow it.
+      follow(db, item.id, userId)
+      if (item.assigneeId) {
+        follow(db, item.id, item.assigneeId)
+        notifyAssigned(app, item, userId)
+      }
       itemChanged('item.created', item)
       return reply.code(201).send({ item })
     },
@@ -303,7 +321,41 @@ export async function taskRoutes(app: FastifyInstance) {
     if (patch.sprintId !== undefined) checkSprint(request, project, patch.sprintId)
     const updated = updateItem(db, item.id, patch)
     if (!updated) throw notFound('Item')
+    const userId = currentUser(request).id
+    const statusName = (id: string) => project.statuses.find((each) => each.id === id)?.name ?? null
+    const sprintName = (id: string | null) => (id ? (getSprint(db, id)?.name ?? null) : null)
+    const changes: [HistoryField, string | null, string | null][] = []
+    if (updated.statusId !== item.statusId)
+      changes.push(['status', statusName(item.statusId), statusName(updated.statusId)])
+    if (updated.assigneeId !== item.assigneeId)
+      changes.push(['assignee', item.assigneeId, updated.assigneeId])
+    if (updated.priority !== item.priority)
+      changes.push(['priority', item.priority, updated.priority])
+    if (updated.type !== item.type) changes.push(['type', item.type, updated.type])
+    if (updated.title !== item.title) changes.push(['title', item.title, updated.title])
+    if (updated.dueOn !== item.dueOn) changes.push(['due', item.dueOn, updated.dueOn])
+    if (updated.points !== item.points)
+      changes.push(['points', item.points?.toString() ?? null, updated.points?.toString() ?? null])
+    if (updated.sprintId !== item.sprintId)
+      changes.push(['sprint', sprintName(item.sprintId), sprintName(updated.sprintId)])
+    for (const [field, before, after] of changes) {
+      record(db, { itemId: item.id, actorId: userId, field, before, after })
+    }
+    if (updated.assigneeId && updated.assigneeId !== item.assigneeId) {
+      follow(db, item.id, updated.assigneeId)
+      notifyAssigned(app, updated, userId)
+    }
+    if (updated.statusId !== item.statusId) {
+      notifyMoved(
+        app,
+        updated,
+        statusName(item.statusId) ?? '',
+        statusName(updated.statusId) ?? '',
+        userId,
+      )
+    }
     itemChanged('item.updated', updated)
+    if (changes.length) activityChanged(updated)
     return { item: updated }
   })
 
@@ -314,7 +366,9 @@ export async function taskRoutes(app: FastifyInstance) {
     if (item.reporterId !== currentUser(request).id && !atLeast(role, 'admin')) {
       throw forbidden('Only who reported it and the channel’s admins delete an item')
     }
+    const keys = taskFileKeys(db, { itemId: item.id })
     deleteItem(db, item.id)
+    purgeFiles(app, keys)
     hub.toChannel(item.channelId, {
       type: 'item.deleted',
       data: { id: item.id, channelId: item.channelId, projectId: item.projectId },

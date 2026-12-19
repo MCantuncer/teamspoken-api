@@ -32,6 +32,7 @@ import { moderationRoutes } from './routes/moderation.ts'
 import { reportRoutes } from './routes/reports.ts'
 import { roomRoutes } from './routes/rooms.ts'
 import { shareRoutes } from './routes/share.ts'
+import { taskCommentRoutes } from './routes/taskComments.ts'
 import { taskRoutes } from './routes/tasks.ts'
 import { wsRoutes } from './routes/ws.ts'
 
@@ -128,6 +129,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       await api.register(meetingRoutes)
       await api.register(inboxRoutes)
       await api.register(taskRoutes)
+      await api.register(taskCommentRoutes)
       await api.register(roomRoutes)
       await api.register(moderationRoutes)
       await api.register(reportRoutes)

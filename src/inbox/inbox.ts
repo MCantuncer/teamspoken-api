@@ -2,13 +2,21 @@ import type { FastifyInstance } from 'fastify'
 import type { Db } from '../db/database.ts'
 import { newId, toIso } from '../db/ids.ts'
 
-/** What can land in someone's Inbox. Tasks add their kinds later. */
+/** What can land in someone's Inbox. */
 export const INBOX_KINDS = [
   'meeting.invited',
   'meeting.moved',
   'meeting.cancelled',
   'meeting.declined',
   'meeting.soon',
+  // Tasks: given an item, named in a comment, asked for input, an ask answered; and, for the
+  // item's followers, a new comment or a move in the flow.
+  'task.assigned',
+  'task.mentioned',
+  'task.asked',
+  'task.answered',
+  'task.commented',
+  'task.moved',
 ] as const
 export type InboxKind = (typeof INBOX_KINDS)[number]
 
@@ -27,6 +35,14 @@ export type InboxData = {
   count?: number
   /** Why someone declined: only in the meeting owner's own item. */
   reason?: string
+  /** A task's key when it happened ("ATL-142"). */
+  key?: string
+  /** A moved task's status, before and after. */
+  from?: string
+  to?: string
+  /** The start of a comment's words, as plain text. */
+  excerpt?: string
+  commentId?: string
 }
 
 export type InboxItem = {
@@ -34,6 +50,8 @@ export type InboxItem = {
   channelId: string
   kind: InboxKind
   meetingId: string | null
+  /** The task it is about. */
+  itemId: string | null
   actorId: string | null
   data: InboxData
   createdAt: string
@@ -45,6 +63,7 @@ type Row = {
   channel_id: string
   kind: InboxKind
   meeting_id: string | null
+  item_id: string | null
   actor_id: string | null
   data: string
   created_at: number
@@ -56,6 +75,7 @@ const toItem = (row: Row): InboxItem => ({
   channelId: row.channel_id,
   kind: row.kind,
   meetingId: row.meeting_id,
+  itemId: row.item_id,
   actorId: row.actor_id,
   data: JSON.parse(row.data) as InboxData,
   createdAt: toIso(row.created_at),
@@ -76,6 +96,7 @@ export function deliver(
     channelId: string
     kind: InboxKind
     meetingId?: string | null
+    itemId?: string | null
     actorId?: string | null
     data: InboxData
   },
@@ -83,8 +104,9 @@ export function deliver(
 ) {
   const { db, hub } = app
   const insert = db.prepare(
-    `INSERT INTO inbox_items (id, user_id, channel_id, kind, meeting_id, actor_id, data, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO inbox_items (id, user_id, channel_id, kind, meeting_id, item_id, actor_id, data,
+       created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   for (const userId of new Set(userIds)) {
     if (userId === item.actorId) continue
@@ -95,6 +117,7 @@ export function deliver(
       item.channelId,
       item.kind,
       item.meetingId ?? null,
+      item.itemId ?? null,
       item.actorId ?? null,
       JSON.stringify(item.data),
       now,
