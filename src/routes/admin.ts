@@ -31,6 +31,7 @@ import {
 import { badRequest, conflict, notFound, parse } from '../errors.ts'
 import { fileKeysOf, purgeFiles } from '../files/purge.ts'
 import { announceReports, setOnHold } from '../safety/holds.ts'
+import { taskFileKeys } from '../tasks/comments.ts'
 
 const userParams = z.object({ id: z.string().min(1).max(64) })
 const patchUserBody = z.object({ siteAdmin: z.boolean() })
@@ -192,7 +193,11 @@ export async function adminRoutes(app: FastifyInstance) {
           handedOver.push({ channelId, userId: next })
         } else {
           const roomIds = listRooms(db, channelId).map((room) => room.id)
-          deleted.push({ channelId, roomIds, keys: fileKeysOf(app, roomIds) })
+          deleted.push({
+            channelId,
+            roomIds,
+            keys: [...fileKeysOf(app, roomIds), ...taskFileKeys(db, { channelId })],
+          })
           deleteChannel(db, channelId)
         }
       }
@@ -209,7 +214,7 @@ export async function adminRoutes(app: FastifyInstance) {
     for (const channelId of channelIdsOf(db, id)) removeFromChannel(app, channelId, id, true)
     for (const hash of deleteOtherSessions(db, id)) hub.disconnectSession(hash)
     // Their images and voice messages go with their messages: the rows by cascade, the bytes here.
-    const keys = fileKeysOfUploader(db, id)
+    const keys = [...fileKeysOfUploader(db, id), ...taskFileKeys(db, { uploaderId: id })]
     const photo = getAvatar(db, id)?.key
     if (photo) keys.push(photo)
     deleteUser(db, id)

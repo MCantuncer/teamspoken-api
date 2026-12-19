@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { fileKeysOfRooms, takeUnsentFiles } from '../db/files.ts'
+import { takeUnsentTaskFiles } from '../tasks/comments.ts'
 
 /** Deletes stored bytes in the background; a failure is logged, never shown to the person. */
 export function purgeFiles(app: FastifyInstance, keys: string[]) {
@@ -18,4 +19,5 @@ export const fileKeysOf = (app: FastifyInstance, roomIds: string[]) =>
 /** Uploads that no message took within the hour. */
 export async function sweepUnsentFiles(app: FastifyInstance) {
   purgeFiles(app, takeUnsentFiles(app.db, 60 * 60_000))
+  purgeFiles(app, takeUnsentTaskFiles(app.db, 60 * 60_000))
 }

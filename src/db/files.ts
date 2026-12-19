@@ -122,14 +122,15 @@ export function takeUnsentFiles(db: Db, olderThanMs: number): string[] {
 }
 
 /** Bytes stored in all, for the cap. */
-/** Bytes a person has stored now (sent, or uploaded in the last hour and not sent yet). */
+/** Bytes a person has stored now (sent, or uploaded in the last hour and not sent yet), in chat and on tasks. */
 export function userFileBytes(db: Db, userId: string): number {
   return (
     db
-      .prepare<[string], { total: number | null }>(
-        'SELECT sum(size) AS total FROM files WHERE uploader_id = ?',
+      .prepare<[string, string], { total: number | null }>(
+        `SELECT (SELECT coalesce(sum(size), 0) FROM files WHERE uploader_id = ?)
+           + (SELECT coalesce(sum(size), 0) FROM task_files WHERE uploader_id = ?) AS total`,
       )
-      .get(userId)?.total ?? 0
+      .get(userId, userId)?.total ?? 0
   )
 }
 
@@ -156,8 +157,12 @@ export function countUpload(db: Db, userId: string, bytes: number) {
 
 export function totalFileBytes(db: Db): number {
   return (
-    db.prepare<[], { total: number | null }>('SELECT sum(size) AS total FROM files').get()?.total ??
-    0
+    db
+      .prepare<[], { total: number | null }>(
+        `SELECT (SELECT coalesce(sum(size), 0) FROM files)
+           + (SELECT coalesce(sum(size), 0) FROM task_files) AS total`,
+      )
+      .get()?.total ?? 0
   )
 }
 

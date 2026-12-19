@@ -26,6 +26,8 @@ import { getAvatar, getUser, heldAt, isSiteAdmin, setAvatar } from '../db/users.
 import { AppError, parse, unauthorized } from '../errors.ts'
 import { ALLOWED, isMime, MAX_BYTES, matchesType } from '../files/sniff.ts'
 import { isNewAccount } from '../safety/holds.ts'
+import { createTaskFile, deleteTaskFile, getTaskFile } from '../tasks/comments.ts'
+import { checkCanWrite as checkTaskWrite, itemAccess } from './tasks.ts'
 
 const roomParams = z.object({ id: z.string().min(1).max(64) })
 const fileParams = z.object({ id: z.string().min(1).max(64) })
@@ -110,6 +112,62 @@ export async function fileRoutes(app: FastifyInstance) {
     (_request, body, done) => done(null, body),
   )
 
+  /**
+   * The request's body as a file someone may store: its type allowed (only images, when `images`)
+   * and true to its bytes, within its size, and within the day's, the account's and the server's
+   * limits. Every limit is checked before anything reaches the bucket.
+   */
+  const checkUpload = (request: FastifyRequest, userId: string, images = false) => {
+    if (!files)
+      throw new AppError(
+        503,
+        'files_off',
+        'Images and voice messages are not set up on this server',
+      )
+    const mime = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ?? ''
+    if (!isMime(mime) || (images && ALLOWED[mime] !== 'image'))
+      throw new AppError(
+        415,
+        'unsupported_media_type',
+        images ? 'Only images' : 'Only images and voice recordings',
+      )
+    const kind = ALLOWED[mime]
+    const body = request.body
+    if (!(body instanceof Uint8Array) || body.byteLength === 0)
+      throw new AppError(400, 'empty_file', 'The file is empty')
+    if (body.byteLength > MAX_BYTES[kind]) {
+      throw new AppError(
+        413,
+        'payload_too_large',
+        `${kind === 'image' ? 'Images' : 'Voice messages'} can be up to ${MAX_BYTES[kind] / 1024 / 1024} MB`,
+      )
+    }
+    if (!matchesType(body, mime))
+      throw new AppError(415, 'unsupported_media_type', 'The file is not what its type says')
+    // Every limit is checked before anything reaches the bucket: a refused upload costs nothing.
+    const day = uploadsToday(db, userId)
+    if (
+      day.files >= config.FILES_DAILY_UPLOADS ||
+      day.bytes + body.byteLength > config.FILES_DAILY_MB * MB
+    ) {
+      throw new AppError(429, 'daily_limit', 'You have sent all the files you can today')
+    }
+    if (isNewAccount(app, userId) && day.files >= NEW_ACCOUNT_DAILY_UPLOADS) {
+      throw new AppError(
+        429,
+        'new_account_daily_limit',
+        `New accounts can send ${NEW_ACCOUNT_DAILY_UPLOADS} files a day`,
+      )
+    }
+    if (userFileBytes(db, userId) + body.byteLength > config.FILES_USER_MAX_MB * MB) {
+      throw new AppError(507, 'user_storage_full', 'You have no room left for more files')
+    }
+    if (totalFileBytes(db) + body.byteLength > config.FILES_MAX_TOTAL_MB * MB) {
+      throw new AppError(507, 'storage_full', 'This server has no room for more files')
+    }
+    return { mime, kind, body }
+  }
+
   app.get('/features', async () => ({ files: files !== null, maxBytes: MAX_BYTES }))
 
   app.post(
@@ -131,43 +189,7 @@ export async function fileRoutes(app: FastifyInstance) {
       const user = currentUser(request)
       const { room, role } = roomAccess(request, parse(roomParams, request.params).id)
       checkCanWrite(app.db, room, role, user.id)
-      const mime = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() ?? ''
-      if (!isMime(mime))
-        throw new AppError(415, 'unsupported_media_type', 'Only images and voice recordings')
-      const kind = ALLOWED[mime]
-      const body = request.body
-      if (!(body instanceof Uint8Array) || body.byteLength === 0)
-        throw new AppError(400, 'empty_file', 'The file is empty')
-      if (body.byteLength > MAX_BYTES[kind]) {
-        throw new AppError(
-          413,
-          'payload_too_large',
-          `${kind === 'image' ? 'Images' : 'Voice messages'} can be up to ${MAX_BYTES[kind] / 1024 / 1024} MB`,
-        )
-      }
-      if (!matchesType(body, mime))
-        throw new AppError(415, 'unsupported_media_type', 'The file is not what its type says')
-      // Every limit is checked before anything reaches the bucket: a refused upload costs nothing.
-      const day = uploadsToday(db, user.id)
-      if (
-        day.files >= config.FILES_DAILY_UPLOADS ||
-        day.bytes + body.byteLength > config.FILES_DAILY_MB * MB
-      ) {
-        throw new AppError(429, 'daily_limit', 'You have sent all the files you can today')
-      }
-      if (isNewAccount(app, user.id) && day.files >= NEW_ACCOUNT_DAILY_UPLOADS) {
-        throw new AppError(
-          429,
-          'new_account_daily_limit',
-          `New accounts can send ${NEW_ACCOUNT_DAILY_UPLOADS} files a day`,
-        )
-      }
-      if (userFileBytes(db, user.id) + body.byteLength > config.FILES_USER_MAX_MB * MB) {
-        throw new AppError(507, 'user_storage_full', 'You have no room left for more files')
-      }
-      if (totalFileBytes(db) + body.byteLength > config.FILES_MAX_TOTAL_MB * MB) {
-        throw new AppError(507, 'storage_full', 'This server has no room for more files')
-      }
+      const { mime, kind, body } = checkUpload(request, user.id)
       const query = parse(uploadQuery, request.query)
       const row = createFile(db, {
         roomId: room.id,
@@ -218,6 +240,67 @@ export async function fileRoutes(app: FastifyInstance) {
           .header('Cache-Control', 'private, max-age=31536000, immutable')
           .send(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
       )
+    },
+  )
+
+  /** Images for a comment on a task: uploaded first, then a comment takes them by id. */
+  app.post(
+    '/items/:id/files',
+    {
+      bodyLimit: MAX_BYTES.image,
+      config: {
+        allowNonJson: true,
+        rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: perSession },
+      },
+    },
+    async (request, reply) => {
+      const user = currentUser(request)
+      const { item } = itemAccess(request, parse(fileParams, request.params).id)
+      checkTaskWrite(request, item.channelId)
+      const { mime, body } = checkUpload(request, user.id, true)
+      if (!files) throw new AppError(503, 'files_off', 'Images are not set up on this server')
+      const query = parse(uploadQuery, request.query)
+      const { row, file } = createTaskFile(db, {
+        itemId: item.id,
+        uploaderId: user.id,
+        mime,
+        size: body.byteLength,
+        width: query.width ?? null,
+        height: query.height ?? null,
+      })
+      try {
+        await files.put(row.key, body, mime)
+      } catch (error) {
+        deleteTaskFile(db, row.id)
+        request.log.error({ err: error }, 'task image upload to storage failed')
+        throw new AppError(502, 'storage_failed', 'The image could not be stored. Try again.')
+      }
+      countUpload(db, user.id, body.byteLength)
+      return reply.code(201).send({ file })
+    },
+  )
+
+  app.get(
+    '/task-files/:id',
+    { config: { rateLimit: { max: 300, timeWindow: '1 minute', keyGenerator: perSession } } },
+    async (request, reply) => {
+      const file = getTaskFile(db, parse(fileParams, request.params).id)
+      if (!file || !files) throw new AppError(404, 'not_found', 'File not found')
+      // Who can read the item (404 otherwise); an image no comment took is its uploader's alone.
+      try {
+        itemAccess(request, file.item_id)
+      } catch (error) {
+        if (error instanceof AppError && error.statusCode === 404) {
+          throw new AppError(404, 'not_found', 'File not found')
+        }
+        throw error
+      }
+      if (!file.comment_id && file.uploader_id !== currentUser(request).id) {
+        throw new AppError(404, 'not_found', 'File not found')
+      }
+      const bytes = await files.get(file.key)
+      if (!bytes) throw new AppError(404, 'not_found', 'File not found')
+      return sendIcon(reply, file.mime, bytes, 'private, max-age=31536000, immutable')
     },
   )
 

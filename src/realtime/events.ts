@@ -45,6 +45,8 @@ export type ServerEvent =
   | { type: 'item.created'; data: Item }
   | { type: 'item.updated'; data: Item }
   | { type: 'item.deleted'; data: { id: string; channelId: string; projectId: string } }
+  /** An item's comments, asks, followers or history changed: read them again. */
+  | { type: 'item.activity'; data: { itemId: string; channelId: string } }
   | { type: 'sprint.created'; data: Sprint }
   | { type: 'sprint.updated'; data: Sprint }
   | { type: 'sprint.deleted'; data: { id: string; channelId: string; projectId: string } }
