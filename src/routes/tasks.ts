@@ -1,7 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { atLeast, channelAccess, currentUser, requireUser } from '../auth/guards.ts'
-import { getMember } from '../db/channels.ts'
+import { atLeast, channelAccess, currentUser, requireUser, roomAccess } from '../auth/guards.ts'
+import { getMeeting } from '../calendar/meetings.ts'
+import { getChannel, getMember } from '../db/channels.ts'
+import { getMessage } from '../db/messages.ts'
+import { getRoom } from '../db/rooms.ts'
 import { heldAt } from '../db/users.ts'
 import { AppError, conflict, forbidden, notFound, parse } from '../errors.ts'
 import { purgeFiles } from '../files/purge.ts'
@@ -24,15 +27,19 @@ import {
   createProject,
   deleteItem,
   deleteProject,
+  dueItems,
   getItem,
   getProject,
   ITEM_TYPES,
   type Item,
   type ItemPatch,
   itemByKey,
+  itemsFromRoom,
+  itemsOfMeeting,
   keyTaken,
   listItems,
   listProjects,
+  myDueItems,
   PRIORITIES,
   type Project,
   setStatusLimit,
@@ -83,6 +90,10 @@ const itemBody = z.object({
   dueOn: itemFields.dueOn.default(null),
   points: itemFields.points.default(null),
   sprintId: itemFields.sprintId.default(null),
+  /** The message it is made from (T on a message). */
+  sourceMessageId: z.string().min(1).max(64).optional(),
+  /** A meeting to put it on. */
+  meetingId: z.string().min(1).max(64).nullable().default(null),
 })
 const itemPatch = z
   .object({
@@ -95,6 +106,7 @@ const itemPatch = z
     dueOn: itemFields.dueOn.optional(),
     points: itemFields.points.optional(),
     sprintId: itemFields.sprintId.optional(),
+    meetingId: z.string().min(1).max(64).nullable().optional(),
     rank: z.number().finite().optional(),
   })
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
@@ -118,6 +130,12 @@ const sprintStart = z
   })
 const sprintFinish = z.object({ moveTo: z.string().min(1).max(64).nullable().default(null) })
 const statusPatch = z.object({ wipLimit: z.int().min(1).max(99).nullable() })
+const dueQuery = z
+  .object({ from: day, to: day })
+  .refine((query) => query.to >= query.from, { message: 'The range ends on or after its start' })
+  .refine((query) => Date.parse(query.to) - Date.parse(query.from) <= 62 * 86_400_000, {
+    message: 'Ask for up to two months at a time',
+  })
 
 /** The channel, when it has Tasks on. */
 export function tasksAccess(request: FastifyRequest, channelId: string) {
@@ -173,6 +191,30 @@ function checkAssignee(request: FastifyRequest, channelId: string, assigneeId: s
   if (assigneeId && !getMember(request.server.db, channelId, assigneeId)) {
     throw new AppError(400, 'bad_assignee', 'Only people in the channel can be assigned')
   }
+}
+
+/** A meeting of the channel, to put items on. */
+function checkMeeting(request: FastifyRequest, channelId: string, meetingId: string | null) {
+  if (!meetingId) return
+  const meeting = getMeeting(request.server.db, meetingId)
+  if (!meeting || meeting.channelId !== channelId) {
+    throw new AppError(400, 'bad_meeting', 'Items go on a meeting of this channel')
+  }
+}
+
+/**
+ * The message an item is made from: one I can read, in the project's channel, not removed. A
+ * message in a meeting's room puts the item on that meeting.
+ */
+function sourceOf(request: FastifyRequest, channelId: string, messageId: string) {
+  const { db } = request.server
+  const message = getMessage(db, messageId)
+  const room = message && getRoom(db, message.roomId)
+  if (!message || !room || room.channelId !== channelId || message.removedAt) {
+    throw new AppError(400, 'bad_message', 'Make items from messages in this channel')
+  }
+  roomAccess(request, room.id)
+  return { sourceMessageId: message.id, sourceRoomId: room.id, meetingId: room.meetingId }
 }
 
 function sprintAccess(request: FastifyRequest, sprintId: string) {
@@ -289,8 +331,14 @@ export async function taskRoutes(app: FastifyInstance) {
       checkStatus(project, statusId)
       checkAssignee(request, project.channelId, body.assigneeId)
       checkSprint(request, project, body.sprintId)
+      checkMeeting(request, project.channelId, body.meetingId)
+      const { sourceMessageId, meetingId, ...input } = body
+      const source = sourceMessageId
+        ? sourceOf(request, project.channelId, sourceMessageId)
+        : { sourceMessageId: null, sourceRoomId: null, meetingId }
+      if (!source.meetingId) source.meetingId = meetingId
       const userId = currentUser(request).id
-      const item = createItem(db, project.id, userId, { ...body, statusId })
+      const item = createItem(db, project.id, userId, { ...input, statusId }, Date.now(), source)
       record(db, { itemId: item.id, actorId: userId, field: 'created' })
       // Who reported it and who has it follow it.
       follow(db, item.id, userId)
@@ -319,6 +367,7 @@ export async function taskRoutes(app: FastifyInstance) {
     if (patch.statusId !== undefined) checkStatus(project, patch.statusId)
     if (patch.assigneeId !== undefined) checkAssignee(request, project.channelId, patch.assigneeId)
     if (patch.sprintId !== undefined) checkSprint(request, project, patch.sprintId)
+    if (patch.meetingId !== undefined) checkMeeting(request, project.channelId, patch.meetingId)
     const updated = updateItem(db, item.id, patch)
     if (!updated) throw notFound('Item')
     const userId = currentUser(request).id
@@ -374,6 +423,34 @@ export async function taskRoutes(app: FastifyInstance) {
       data: { id: item.id, channelId: item.channelId, projectId: item.projectId },
     })
     return { ok: true }
+  })
+
+  /** Items made from messages in a room: the messages show them, live. */
+  app.get('/rooms/:id/tasks', async (request) => {
+    const { room } = roomAccess(request, parse(idParams, request.params).id)
+    const channel = getChannel(db, room.channelId)
+    return { items: channel?.tasksEnabled ? itemsFromRoom(db, room.id) : [] }
+  })
+
+  /** A meeting's tasks: made in its room, or put on it. */
+  app.get('/meetings/:id/tasks', async (request) => {
+    const meeting = getMeeting(db, parse(idParams, request.params).id)
+    if (!meeting) throw notFound('Meeting')
+    const { channel } = channelAccess(request, meeting.channelId)
+    return { items: channel.tasksEnabled ? itemsOfMeeting(db, meeting.id) : [] }
+  })
+
+  /** Items I have that are due in a range of days, across my channels with Tasks on. */
+  app.get('/me/items/due', async (request) => {
+    const { from, to } = parse(dueQuery, request.query)
+    return { items: myDueItems(db, currentUser(request).id, from, to) }
+  })
+
+  /** A channel's items due in a range of days, for its Calendar. */
+  app.get('/channels/:id/items/due', async (request) => {
+    const { channel } = tasksAccess(request, parse(idParams, request.params).id)
+    const { from, to } = parse(dueQuery, request.query)
+    return { items: dueItems(db, channel.id, from, to) }
   })
 
   // Sprints: the channel's admins plan, start and finish them; anyone moves items in and out.

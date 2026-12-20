@@ -53,6 +53,11 @@ export type Item = {
   sprintId: string | null
   /** Its place in the backlog and on the board: lower comes first. */
   rank: number
+  /** The message it was made from, and that message's room. */
+  sourceMessageId: string | null
+  sourceRoomId: string | null
+  /** The meeting it was made in, or put on. */
+  meetingId: string | null
   createdAt: string
   updatedAt: string
 }
@@ -92,6 +97,9 @@ type ItemRow = {
   points: number | null
   sprint_id: string | null
   rank: number
+  source_message_id: string | null
+  source_room_id: string | null
+  meeting_id: string | null
   created_at: number
   updated_at: number
   channel_id: string
@@ -136,6 +144,9 @@ const toItem = (row: ItemRow): Item => ({
   points: row.points,
   sprintId: row.sprint_id,
   rank: row.rank,
+  sourceMessageId: row.source_message_id,
+  sourceRoomId: row.source_room_id,
+  meetingId: row.meeting_id,
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 })
@@ -243,6 +254,14 @@ export type ItemInput = {
   dueOn: string | null
   points: number | null
   sprintId: string | null
+  meetingId?: string | null
+}
+
+/** Where a new item came from: a message (and its room), a meeting. */
+export type ItemSource = {
+  sourceMessageId: string | null
+  sourceRoomId: string | null
+  meetingId: string | null
 }
 
 export type ItemPatch = Partial<ItemInput> & { rank?: number }
@@ -253,6 +272,7 @@ export function createItem(
   reporterId: string,
   input: ItemInput,
   now = Date.now(),
+  source: ItemSource = { sourceMessageId: null, sourceRoomId: null, meetingId: null },
 ): Item {
   const id = newId()
   db.transaction(() => {
@@ -271,8 +291,8 @@ export function createItem(
     db.prepare(
       `INSERT INTO task_items (id, project_id, number, type, title, description, status_id,
          priority, assignee_id, reporter_id, due_on, points, sprint_id, rank, status_at,
-         created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         source_message_id, source_room_id, meeting_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       projectId,
@@ -289,6 +309,9 @@ export function createItem(
       input.sprintId,
       (last ?? 0) + 1,
       now,
+      source.sourceMessageId,
+      source.sourceRoomId,
+      source.meetingId,
       now,
       now,
     )
@@ -306,7 +329,7 @@ export function updateItem(db: Db, id: string, patch: ItemPatch, now = Date.now(
   db.prepare(
     `UPDATE task_items SET type = ?, title = ?, description = ?, status_id = ?, priority = ?,
        assignee_id = ?, due_on = ?, points = ?, sprint_id = ?, rank = ?, status_at = ?,
-       updated_at = ? WHERE id = ?`,
+       meeting_id = ?, updated_at = ? WHERE id = ?`,
   ).run(
     next.type,
     next.title,
@@ -319,6 +342,7 @@ export function updateItem(db: Db, id: string, patch: ItemPatch, now = Date.now(
     next.sprintId,
     next.rank,
     moved ? now : Date.parse(item.statusAt),
+    next.meetingId,
     now,
     id,
   )
@@ -337,4 +361,43 @@ export function statusProject(db: Db, statusId: string) {
   return db
     .prepare<[string], { project_id: string }>('SELECT project_id FROM task_statuses WHERE id = ?')
     .get(statusId)?.project_id
+}
+
+/** Items made from messages in a room, for the messages to show them. */
+export function itemsFromRoom(db: Db, roomId: string): Item[] {
+  return db
+    .prepare<[string], ItemRow>(`${ITEM_SELECT} WHERE i.source_room_id = ? ORDER BY i.created_at`)
+    .all(roomId)
+    .map(toItem)
+}
+
+/** A meeting's tasks: made in it, or put on it. */
+export function itemsOfMeeting(db: Db, meetingId: string): Item[] {
+  return db
+    .prepare<[string], ItemRow>(`${ITEM_SELECT} WHERE i.meeting_id = ? ORDER BY i.rank, i.number`)
+    .all(meetingId)
+    .map(toItem)
+}
+
+/** Items someone has, due between two days (YYYY-MM-DD, both kept), in channels with Tasks on. */
+export function myDueItems(db: Db, userId: string, from: string, to: string): Item[] {
+  return db
+    .prepare<[string, string, string, string], ItemRow>(
+      `${ITEM_SELECT} JOIN channels c ON c.id = p.channel_id
+       JOIN channel_members m ON m.channel_id = c.id AND m.user_id = ?
+       WHERE c.tasks_enabled = 1 AND i.assignee_id = ? AND i.due_on BETWEEN ? AND ?
+       ORDER BY i.due_on, i.rank`,
+    )
+    .all(userId, userId, from, to)
+    .map(toItem)
+}
+
+/** A channel's items due between two days, for its Calendar. */
+export function dueItems(db: Db, channelId: string, from: string, to: string): Item[] {
+  return db
+    .prepare<[string, string, string], ItemRow>(
+      `${ITEM_SELECT} WHERE p.channel_id = ? AND i.due_on BETWEEN ? AND ? ORDER BY i.due_on, i.rank`,
+    )
+    .all(channelId, from, to)
+    .map(toItem)
 }
