@@ -113,6 +113,21 @@ const itemPatch = z
     message: 'Nothing to update',
   })
 
+const bulkBody = z.object({
+  ids: z.array(z.string().min(1).max(64)).min(1).max(100),
+  patch: z
+    .object({
+      statusId: itemFields.statusId.optional(),
+      priority: itemFields.priority.optional(),
+      assigneeId: itemFields.assigneeId.optional(),
+      sprintId: itemFields.sprintId.optional(),
+      points: itemFields.points.optional(),
+    })
+    .refine((body) => Object.values(body).some((value) => value !== undefined), {
+      message: 'Nothing to update',
+    }),
+})
+
 const sprintPatch = z
   .object({
     name: z.string().trim().min(1).max(60).optional(),
@@ -364,10 +379,42 @@ export async function taskRoutes(app: FastifyInstance) {
     const { item, project } = itemAccess(request, id)
     checkCanWrite(request, project.channelId)
     const patch = parse(itemPatch, request.body) as ItemPatch
+    checkPatch(request, project, patch)
+    return { item: applyPatch(request, project, item, patch) }
+  })
+
+  /**
+   * Bulk edit: one change (status, priority, who, sprint, points) to up to 100 items of a project
+   * at once. All or nothing; each item gets its history line, alert and live update as if changed
+   * one by one.
+   */
+  app.post('/projects/:id/items/bulk', async (request) => {
+    const { id } = parse(idParams, request.params)
+    const { project } = projectAccess(request, id)
+    checkCanWrite(request, project.channelId)
+    const body = parse(bulkBody, request.body)
+    const patch = body.patch as ItemPatch
+    checkPatch(request, project, patch)
+    const ids = [...new Set(body.ids)]
+    const items = ids.map((itemId) => getItem(db, itemId))
+    if (items.some((item) => !item || item.projectId !== project.id)) {
+      throw new AppError(400, 'bad_items', 'Some of these items are not in this project')
+    }
+    const updated = db.transaction(() =>
+      items.map((item) => applyPatch(request, project, item as Item, patch)),
+    )()
+    return { items: updated }
+  })
+
+  function checkPatch(request: FastifyRequest, project: Project, patch: ItemPatch) {
     if (patch.statusId !== undefined) checkStatus(project, patch.statusId)
     if (patch.assigneeId !== undefined) checkAssignee(request, project.channelId, patch.assigneeId)
     if (patch.sprintId !== undefined) checkSprint(request, project, patch.sprintId)
     if (patch.meetingId !== undefined) checkMeeting(request, project.channelId, patch.meetingId)
+  }
+
+  /** Saves one item's change, with its history, follow, alerts and live updates. */
+  function applyPatch(request: FastifyRequest, project: Project, item: Item, patch: ItemPatch) {
     const updated = updateItem(db, item.id, patch)
     if (!updated) throw notFound('Item')
     const userId = currentUser(request).id
@@ -405,8 +452,8 @@ export async function taskRoutes(app: FastifyInstance) {
     }
     itemChanged('item.updated', updated)
     if (changes.length) activityChanged(updated)
-    return { item: updated }
-  })
+    return updated
+  }
 
   /** Who reported it, and the channel's admins, delete an item. */
   app.delete('/items/:id', async (request) => {
