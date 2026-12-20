@@ -26,7 +26,7 @@ async function ready(app: TestApp) {
   const make = async (projectId: string, title: string) =>
     (await call(app, member.session, 'POST', `/api/projects/${projectId}/items`, { title })).json()
       .item as Item
-  const items = [
+  const items: [Item, Item, Item] = [
     await make(project.id, 'One'),
     await make(project.id, 'Two'),
     await make(project.id, 'Three'),
