@@ -23,6 +23,7 @@ export type Filter = {
   people?: string[]
   priorities?: string[]
   types?: string[]
+  epics?: string[]
   due?: 'overdue' | 'today' | 'week' | 'none'
 }
 

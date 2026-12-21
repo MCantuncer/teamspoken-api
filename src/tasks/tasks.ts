@@ -1,8 +1,25 @@
 import type { Db } from '../db/database.ts'
 import { newId, toIso } from '../db/ids.ts'
 
-export const ITEM_TYPES = ['story', 'task', 'bug'] as const
+export const ITEM_TYPES = ['epic', 'story', 'task', 'bug', 'subtask'] as const
 export type ItemType = (typeof ITEM_TYPES)[number]
+/** The everyday types: under an epic, over sub-tasks. */
+export const WORK_TYPES = ['story', 'task', 'bug'] as const
+
+/**
+ * What an item of a type may sit under: an epic under nothing, a story, task or bug under an epic
+ * (or nothing), a sub-task under a story, task or bug (always).
+ */
+export function parentFits(type: ItemType, parentType: ItemType | null) {
+  if (type === 'epic') return parentType === null
+  if (type === 'subtask')
+    return parentType !== null && (WORK_TYPES as readonly string[]).includes(parentType)
+  return parentType === null || parentType === 'epic'
+}
+
+/** What an item of a type may hold. */
+export const childTypesOf = (type: ItemType): readonly ItemType[] =>
+  type === 'epic' ? WORK_TYPES : type === 'subtask' ? [] : ['subtask']
 export const PRIORITIES = ['low', 'medium', 'high', 'highest'] as const
 export type Priority = (typeof PRIORITIES)[number]
 export const CATEGORIES = ['todo', 'doing', 'done'] as const
@@ -58,6 +75,8 @@ export type Item = {
   sourceRoomId: string | null
   /** The meeting it was made in, or put on. */
   meetingId: string | null
+  /** Its epic (a story, task or bug), or its item (a sub-task). */
+  parentId: string | null
   createdAt: string
   updatedAt: string
 }
@@ -100,6 +119,7 @@ type ItemRow = {
   source_message_id: string | null
   source_room_id: string | null
   meeting_id: string | null
+  parent_id: string | null
   created_at: number
   updated_at: number
   channel_id: string
@@ -147,6 +167,7 @@ const toItem = (row: ItemRow): Item => ({
   sourceMessageId: row.source_message_id,
   sourceRoomId: row.source_room_id,
   meetingId: row.meeting_id,
+  parentId: row.parent_id,
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 })
@@ -255,6 +276,7 @@ export type ItemInput = {
   points: number | null
   sprintId: string | null
   meetingId?: string | null
+  parentId?: string | null
 }
 
 /** Where a new item came from: a message (and its room), a meeting. */
@@ -291,8 +313,8 @@ export function createItem(
     db.prepare(
       `INSERT INTO task_items (id, project_id, number, type, title, description, status_id,
          priority, assignee_id, reporter_id, due_on, points, sprint_id, rank, status_at,
-         source_message_id, source_room_id, meeting_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         source_message_id, source_room_id, meeting_id, parent_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       projectId,
@@ -312,6 +334,7 @@ export function createItem(
       source.sourceMessageId,
       source.sourceRoomId,
       source.meetingId,
+      input.parentId ?? null,
       now,
       now,
     )
@@ -329,7 +352,7 @@ export function updateItem(db: Db, id: string, patch: ItemPatch, now = Date.now(
   db.prepare(
     `UPDATE task_items SET type = ?, title = ?, description = ?, status_id = ?, priority = ?,
        assignee_id = ?, due_on = ?, points = ?, sprint_id = ?, rank = ?, status_at = ?,
-       meeting_id = ?, updated_at = ? WHERE id = ?`,
+       meeting_id = ?, parent_id = ?, updated_at = ? WHERE id = ?`,
   ).run(
     next.type,
     next.title,
@@ -343,14 +366,48 @@ export function updateItem(db: Db, id: string, patch: ItemPatch, now = Date.now(
     next.rank,
     moved ? now : Date.parse(item.statusAt),
     next.meetingId,
+    next.parentId,
     now,
     id,
   )
   return getItem(db, id)
 }
 
+/** Deletes an item and its sub-tasks; an epic's items stay, with no epic. */
 export function deleteItem(db: Db, id: string) {
-  db.prepare('DELETE FROM task_items WHERE id = ?').run(id)
+  db.transaction(() => {
+    db.prepare("DELETE FROM task_items WHERE parent_id = ? AND type = 'subtask'").run(id)
+    db.prepare('DELETE FROM task_items WHERE id = ?').run(id)
+  })()
+}
+
+/** The ids of an item's sub-tasks, so their files can go with them. */
+export function subtaskIds(db: Db, id: string) {
+  return db
+    .prepare<[string], { id: string }>(
+      "SELECT id FROM task_items WHERE parent_id = ? AND type = 'subtask'",
+    )
+    .all(id)
+    .map((row) => row.id)
+}
+
+/** How many items sit under an item. */
+export function childCount(db: Db, id: string) {
+  return (
+    db
+      .prepare<[string], { n: number }>('SELECT count(*) AS n FROM task_items WHERE parent_id = ?')
+      .get(id)?.n ?? 0
+  )
+}
+
+/** Each child type under an item, to check a type change against. */
+export function childTypes(db: Db, id: string): ItemType[] {
+  return db
+    .prepare<[string], { type: ItemType }>(
+      'SELECT DISTINCT type FROM task_items WHERE parent_id = ?',
+    )
+    .all(id)
+    .map((row) => row.type)
 }
 
 export function setStatusLimit(db: Db, statusId: string, wipLimit: number | null) {

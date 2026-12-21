@@ -27,6 +27,8 @@ const filter = z
     people: z.array(z.string().min(1).max(64)).max(50).optional(),
     priorities: z.array(z.enum(PRIORITIES)).max(PRIORITIES.length).optional(),
     types: z.array(z.enum(ITEM_TYPES)).max(ITEM_TYPES.length).optional(),
+    /** Epic ids; 'none' for items with no epic. */
+    epics: z.array(z.string().min(1).max(64)).max(50).optional(),
     due: z.enum(['overdue', 'today', 'week', 'none']).optional(),
   })
   .strict()
