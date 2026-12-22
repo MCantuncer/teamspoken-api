@@ -50,6 +50,7 @@ export const HISTORY_FIELDS = [
   'due',
   'points',
   'sprint',
+  'parent',
 ] as const
 export type HistoryField = (typeof HISTORY_FIELDS)[number]
 

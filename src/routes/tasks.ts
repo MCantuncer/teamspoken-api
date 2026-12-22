@@ -23,6 +23,8 @@ import {
   usualPoints,
 } from '../tasks/sprints.ts'
 import {
+  childTypes,
+  childTypesOf,
   createItem,
   createProject,
   deleteItem,
@@ -33,6 +35,7 @@ import {
   ITEM_TYPES,
   type Item,
   type ItemPatch,
+  type ItemType,
   itemByKey,
   itemsFromRoom,
   itemsOfMeeting,
@@ -42,8 +45,10 @@ import {
   myDueItems,
   PRIORITIES,
   type Project,
+  parentFits,
   setStatusLimit,
   statusProject,
+  subtaskIds,
   updateItem,
   updateProject,
 } from '../tasks/tasks.ts'
@@ -94,6 +99,8 @@ const itemBody = z.object({
   sourceMessageId: z.string().min(1).max(64).optional(),
   /** A meeting to put it on. */
   meetingId: z.string().min(1).max(64).nullable().default(null),
+  /** Its epic, or (a sub-task) its item. */
+  parentId: z.string().min(1).max(64).nullable().default(null),
 })
 const itemPatch = z
   .object({
@@ -107,6 +114,7 @@ const itemPatch = z
     points: itemFields.points.optional(),
     sprintId: itemFields.sprintId.optional(),
     meetingId: z.string().min(1).max(64).nullable().optional(),
+    parentId: z.string().min(1).max(64).nullable().optional(),
     rank: z.number().finite().optional(),
   })
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
@@ -122,6 +130,8 @@ const bulkBody = z.object({
       assigneeId: itemFields.assigneeId.optional(),
       sprintId: itemFields.sprintId.optional(),
       points: itemFields.points.optional(),
+      /** An epic for all of them, or none. */
+      parentId: z.string().min(1).max(64).nullable().optional(),
     })
     .refine((body) => Object.values(body).some((value) => value !== undefined), {
       message: 'Nothing to update',
@@ -347,6 +357,7 @@ export async function taskRoutes(app: FastifyInstance) {
       checkAssignee(request, project.channelId, body.assigneeId)
       checkSprint(request, project, body.sprintId)
       checkMeeting(request, project.channelId, body.meetingId)
+      checkFamily(project, null, body.type, body.parentId)
       const { sourceMessageId, meetingId, ...input } = body
       const source = sourceMessageId
         ? sourceOf(request, project.channelId, sourceMessageId)
@@ -413,8 +424,53 @@ export async function taskRoutes(app: FastifyInstance) {
     if (patch.meetingId !== undefined) checkMeeting(request, project.channelId, patch.meetingId)
   }
 
+  /**
+   * Keeps epics, items and sub-tasks in their places: the parent is in the same project and is a
+   * type this one may sit under, and a changed type still fits the items under it.
+   */
+  function checkFamily(
+    project: Project,
+    item: Item | null,
+    type: ItemType,
+    parentId: string | null,
+  ) {
+    let parentType: ItemType | null = null
+    if (parentId) {
+      const parent = getItem(db, parentId)
+      if (!parent || parent.projectId !== project.id || parent.id === item?.id) {
+        throw new AppError(400, 'bad_parent', 'That item is not in this project')
+      }
+      parentType = parent.type
+    }
+    if (!parentFits(type, parentType)) {
+      throw new AppError(
+        400,
+        'bad_parent',
+        type === 'subtask'
+          ? 'A sub-task sits under a story, task or bug'
+          : type === 'epic'
+            ? 'An epic sits under nothing'
+            : 'A story, task or bug sits under an epic',
+      )
+    }
+    if (item && type !== item.type) {
+      const allowed = childTypesOf(type)
+      if (childTypes(db, item.id).some((each) => !allowed.includes(each))) {
+        throw new AppError(409, 'has_children', 'Move the items under it first')
+      }
+    }
+  }
+
   /** Saves one item's change, with its history, follow, alerts and live updates. */
   function applyPatch(request: FastifyRequest, project: Project, item: Item, patch: ItemPatch) {
+    if (patch.type !== undefined || patch.parentId !== undefined) {
+      checkFamily(
+        project,
+        item,
+        patch.type ?? item.type,
+        patch.parentId === undefined ? item.parentId : patch.parentId,
+      )
+    }
     const updated = updateItem(db, item.id, patch)
     if (!updated) throw notFound('Item')
     const userId = currentUser(request).id
@@ -434,6 +490,10 @@ export async function taskRoutes(app: FastifyInstance) {
       changes.push(['points', item.points?.toString() ?? null, updated.points?.toString() ?? null])
     if (updated.sprintId !== item.sprintId)
       changes.push(['sprint', sprintName(item.sprintId), sprintName(updated.sprintId)])
+    if (updated.parentId !== item.parentId) {
+      const keyOf = (id: string | null) => (id ? (getItem(db, id)?.key ?? null) : null)
+      changes.push(['parent', keyOf(item.parentId), keyOf(updated.parentId)])
+    }
     for (const [field, before, after] of changes) {
       record(db, { itemId: item.id, actorId: userId, field, before, after })
     }
@@ -462,8 +522,26 @@ export async function taskRoutes(app: FastifyInstance) {
     if (item.reporterId !== currentUser(request).id && !atLeast(role, 'admin')) {
       throw forbidden('Only who reported it and the channel’s admins delete an item')
     }
-    const keys = taskFileKeys(db, { itemId: item.id })
+    const keys = [item.id, ...subtaskIds(db, item.id)].flatMap((each) =>
+      taskFileKeys(db, { itemId: each }),
+    )
+    const subtasks = subtaskIds(db, item.id)
+    // An epic's items lose their epic: tell everyone.
+    const freed =
+      item.type === 'epic'
+        ? listItems(db, item.projectId).filter((each) => each.parentId === item.id)
+        : []
     deleteItem(db, item.id)
+    for (const subtask of subtasks) {
+      hub.toChannel(item.channelId, {
+        type: 'item.deleted',
+        data: { id: subtask, channelId: item.channelId, projectId: item.projectId },
+      })
+    }
+    for (const each of freed) {
+      const now = getItem(db, each.id)
+      if (now) itemChanged('item.updated', now)
+    }
     purgeFiles(app, keys)
     hub.toChannel(item.channelId, {
       type: 'item.deleted',
