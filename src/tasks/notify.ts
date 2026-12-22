@@ -76,3 +76,9 @@ export function notifyAnswered(app: FastifyInstance, item: Item, asks: Ask[], an
     commentId: answer.id,
   })
 }
+
+/** The last item blocking another is done: who has the waiting item hears it can start. */
+export function notifyReady(app: FastifyInstance, item: Item, blocker: Item, actorId: string) {
+  if (item.assigneeId)
+    tell(app, 'task.ready', item, [item.assigneeId], actorId, { from: blocker.key })
+}
