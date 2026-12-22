@@ -5,6 +5,7 @@ import type { Message } from '../db/messages.ts'
 import type { Room } from '../db/rooms.ts'
 import type { User } from '../db/users.ts'
 import type { InboxItem } from '../inbox/inbox.ts'
+import type { Link } from '../tasks/links.ts'
 import type { Sprint } from '../tasks/sprints.ts'
 import type { Item, Project } from '../tasks/tasks.ts'
 
@@ -47,6 +48,9 @@ export type ServerEvent =
   | { type: 'item.deleted'; data: { id: string; channelId: string; projectId: string } }
   /** An item's comments, asks, followers or history changed: read them again. */
   | { type: 'item.activity'; data: { itemId: string; channelId: string } }
+  /** A link between two items, made or taken away. */
+  | { type: 'link.created'; data: Link & { channelId: string } }
+  | { type: 'link.deleted'; data: Link & { channelId: string } }
   | { type: 'sprint.created'; data: Sprint }
   | { type: 'sprint.updated'; data: Sprint }
   | { type: 'sprint.deleted'; data: { id: string; channelId: string; projectId: string } }

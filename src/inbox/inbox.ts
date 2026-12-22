@@ -17,6 +17,8 @@ export const INBOX_KINDS = [
   'task.answered',
   'task.commented',
   'task.moved',
+  // Nothing blocks my item any more: it can start.
+  'task.ready',
 ] as const
 export type InboxKind = (typeof INBOX_KINDS)[number]
 

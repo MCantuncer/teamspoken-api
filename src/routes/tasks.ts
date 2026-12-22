@@ -9,7 +9,8 @@ import { heldAt } from '../db/users.ts'
 import { AppError, conflict, forbidden, notFound, parse } from '../errors.ts'
 import { purgeFiles } from '../files/purge.ts'
 import { follow, type HistoryField, record, taskFileKeys } from '../tasks/comments.ts'
-import { notifyAssigned, notifyMoved } from '../tasks/notify.ts'
+import { blockedItems, openBlockers } from '../tasks/links.ts'
+import { notifyAssigned, notifyMoved, notifyReady } from '../tasks/notify.ts'
 import {
   activeSprint,
   createSprint,
@@ -205,6 +206,9 @@ export function checkCanWrite(request: FastifyRequest, channelId: string) {
     throw new AppError(403, 'timed_out', 'You are timed out for now')
   }
 }
+
+const doneStatus = (project: Project, statusId: string) =>
+  project.statuses.some((status) => status.id === statusId && status.category === 'done')
 
 function checkStatus(project: Project, statusId: string) {
   if (!project.statuses.some((status) => status.id === statusId)) {
@@ -500,6 +504,14 @@ export async function taskRoutes(app: FastifyInstance) {
     if (updated.assigneeId && updated.assigneeId !== item.assigneeId) {
       follow(db, item.id, updated.assigneeId)
       notifyAssigned(app, updated, userId)
+    }
+    if (updated.statusId !== item.statusId && doneStatus(project, updated.statusId)) {
+      // The last thing it blocked on is done: the waiting items can start.
+      for (const waitingId of blockedItems(db, updated.id)) {
+        const waiting = getItem(db, waitingId)
+        if (waiting && !openBlockers(db, waitingId).length)
+          notifyReady(app, waiting, updated, userId)
+      }
     }
     if (updated.statusId !== item.statusId) {
       notifyMoved(
