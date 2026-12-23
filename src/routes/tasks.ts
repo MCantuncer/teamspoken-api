@@ -9,6 +9,15 @@ import { heldAt } from '../db/users.ts'
 import { AppError, conflict, forbidden, notFound, parse } from '../errors.ts'
 import { purgeFiles } from '../files/purge.ts'
 import { follow, type HistoryField, record, taskFileKeys } from '../tasks/comments.ts'
+import {
+  canMove,
+  type FlowInput,
+  flowProblem,
+  MAX_STATUSES,
+  STATUS_ICONS,
+  saveFlow,
+  statusCounts,
+} from '../tasks/flow.ts'
 import { blockedItems, openBlockers } from '../tasks/links.ts'
 import { notifyAssigned, notifyMoved, notifyReady } from '../tasks/notify.ts'
 import {
@@ -24,6 +33,7 @@ import {
   usualPoints,
 } from '../tasks/sprints.ts'
 import {
+  CATEGORIES,
   childTypes,
   childTypesOf,
   createItem,
@@ -156,6 +166,22 @@ const sprintStart = z
   })
 const sprintFinish = z.object({ moveTo: z.string().min(1).max(64).nullable().default(null) })
 const statusPatch = z.object({ wipLimit: z.int().min(1).max(99).nullable() })
+const flowBody = z.object({
+  statuses: z
+    .array(
+      z.object({
+        ref: z.string().min(1).max(64),
+        name: z.string().trim().min(1).max(30),
+        category: z.enum(CATEGORIES),
+        icon: z.enum(STATUS_ICONS),
+        wipLimit: z.int().min(1).max(99).nullable().default(null),
+        moves: z.array(z.string().min(1).max(64)).max(MAX_STATUSES).default([]),
+      }),
+    )
+    .min(1)
+    .max(MAX_STATUSES),
+  moveItems: z.record(z.string().min(1).max(64), z.string().min(1).max(64)).default({}),
+})
 const dueQuery = z
   .object({ from: day, to: day })
   .refine((query) => query.to >= query.from, { message: 'The range ends on or after its start' })
@@ -475,6 +501,15 @@ export async function taskRoutes(app: FastifyInstance) {
         patch.parentId === undefined ? item.parentId : patch.parentId,
       )
     }
+    if (patch.statusId !== undefined && !canMove(db, item.statusId, patch.statusId)) {
+      const name = (id: string) =>
+        project.statuses.find((each) => each.id === id)?.name ?? 'that status'
+      throw new AppError(
+        409,
+        'move_not_allowed',
+        `${name(item.statusId)} does not move to ${name(patch.statusId)} in this flow`,
+      )
+    }
     const updated = updateItem(db, item.id, patch)
     if (!updated) throw notFound('Item')
     const userId = currentUser(request).id
@@ -679,6 +714,40 @@ export async function taskRoutes(app: FastifyInstance) {
       data: { id: sprint.id, channelId: sprint.channelId, projectId: sprint.projectId },
     })
     return { ok: true }
+  })
+
+  /**
+   * The project's whole flow, saved at once when an admin publishes the builder's draft: its
+   * statuses in order, their names, marks, limits and where items may move from each. Items of a
+   * status taken out go where `moveItems` says.
+   */
+  app.put('/projects/:id/flow', async (request) => {
+    const { project, role } = projectAccess(request, parse(idParams, request.params).id)
+    if (!atLeast(role, 'admin')) throw forbidden('Only the channel’s admins change the flow')
+    checkCanWrite(request, project.channelId)
+    const input = parse(flowBody, request.body) as FlowInput
+    const problem = flowProblem(project, input, statusCounts(db, project.id))
+    if (problem) throw new AppError(400, 'bad_flow', problem)
+    const moved = saveFlow(db, project, input)
+    const updated = getProject(db, project.id)
+    if (!updated) throw notFound('Project')
+    const userId = currentUser(request).id
+    const nameOf = (statuses: typeof project.statuses, id: string) =>
+      statuses.find((each) => each.id === id)?.name ?? null
+    for (const { id: itemId, from } of moved) {
+      const item = getItem(db, itemId)
+      if (!item) continue
+      record(db, {
+        itemId,
+        actorId: userId,
+        field: 'status',
+        before: nameOf(project.statuses, from),
+        after: nameOf(updated.statuses, item.statusId),
+      })
+    }
+    projectChanged(updated)
+    itemsChanged(moved.map((each) => each.id))
+    return { project: updated, moved: moved.length }
   })
 
   /** A status's limit of items at once, set by the channel's admins. */

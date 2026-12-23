@@ -32,6 +32,8 @@ export type Status = {
   icon: string
   /** Most items in it at once; the board turns amber at it. */
   wipLimit: number | null
+  /** The statuses items may move to from here; none for any status. */
+  moves: string[]
 }
 
 export type Project = {
@@ -82,7 +84,7 @@ export type Item = {
 }
 
 /** The flow a new project starts with; the flow builder (step 15) lets a project make its own. */
-export const DEFAULT_FLOW: Omit<Status, 'id' | 'wipLimit'>[] = [
+export const DEFAULT_FLOW: Omit<Status, 'id' | 'wipLimit' | 'moves'>[] = [
   { name: 'To do', category: 'todo', icon: 'target' },
   { name: 'In progress', category: 'doing', icon: 'pulse' },
   { name: 'In review', category: 'doing', icon: 'eye' },
@@ -127,12 +129,23 @@ type ItemRow = {
 }
 
 function statusesOf(db: Db, projectId: string): Status[] {
+  const moves = db
+    .prepare<[string], { status_id: string; to_id: string }>(
+      `SELECT m.status_id, m.to_id FROM task_status_moves m
+       JOIN task_statuses s ON s.id = m.to_id
+       WHERE s.project_id = ? ORDER BY s.position`,
+    )
+    .all(projectId)
   return db
-    .prepare<[string], Status>(
+    .prepare<[string], Omit<Status, 'moves'>>(
       `SELECT id, name, category, icon, wip_limit AS wipLimit FROM task_statuses
        WHERE project_id = ? ORDER BY position`,
     )
     .all(projectId)
+    .map((status) => ({
+      ...status,
+      moves: moves.filter((move) => move.status_id === status.id).map((move) => move.to_id),
+    }))
 }
 
 const toProject = (db: Db, row: ProjectRow): Project => ({
